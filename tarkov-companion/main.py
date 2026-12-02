@@ -32,7 +32,7 @@ COMPANION_CONFIG = os.environ.get("TC_CONFIG", os.path.join(BASE, "companion.jso
 sys.path[:0] = [MAPPER_DIR, QUESTS_DIR]
 
 from PySide6.QtCore import QRect, Qt, QTimer  # noqa: E402
-from PySide6.QtGui import QFont, QFontDatabase  # noqa: E402
+from PySide6.QtGui import QFont, QFontDatabase, QImageReader  # noqa: E402
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QFrame, QHBoxLayout, QLabel, QMenu,  # noqa: E402
                                QPushButton, QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget)
 
@@ -193,7 +193,8 @@ def main():
             mp = w.map_page
             info = {"frozen": FROZEN, "base": BASE, "maps": len(mp.maps), "markers_src": mp.markers_src,
                     "markers_maps": len(mp.markers), "quest_modes": sorted(w.quests_page.tasks_by_mode),
-                    "quests": len(w.quests_page.tasks), "pill": mp.pill_text.text()}
+                    "quests": len(w.quests_page.tasks), "pill": mp.pill_text.text(),
+                    "webp": b"webp" in [bytes(f) for f in QImageReader.supportedImageFormats()]}
             with open(os.environ["TC_SELFTEST"], "w", encoding="utf-8") as fh:
                 json.dump(info, fh, indent=1, ensure_ascii=False)
             app.quit()

@@ -18,9 +18,10 @@ from datetime import datetime
 
 from PySide6.QtCore import QDate, QPoint, QRect, QSize, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import (QAction, QBrush, QColor, QDesktopServices, QFont, QFontDatabase, QGuiApplication,
-                           QIcon, QKeySequence, QShortcut)
+                           QIcon, QImage, QImageReader, QKeySequence, QPainter, QPixmap, QShortcut)
 from PySide6.QtWidgets import (
-    QApplication, QButtonGroup, QCheckBox, QComboBox, QDateEdit, QFileDialog, QFrame, QGridLayout,
+    QApplication, QButtonGroup, QCheckBox, QComboBox, QDateEdit, QDialog, QFileDialog, QFrame, QGraphicsScene,
+    QGraphicsView, QGridLayout,
     QHBoxLayout, QHeaderView, QLabel, QLayout, QLineEdit, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
     QSizePolicy, QSpinBox, QSplitter, QStackedWidget, QTextBrowser, QTreeWidget, QTreeWidgetItem,
     QVBoxLayout, QWidget,
@@ -29,6 +30,7 @@ from PySide6.QtWidgets import (
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import quests_core as qc  # noqa: E402
 import setup_quests  # noqa: E402
+import wiki_guides  # noqa: E402
 
 VERSION = "0.2"
 HERE = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.path.dirname(os.path.abspath(__file__))
@@ -179,6 +181,164 @@ class Downloader(QThread):
     def run(self):
         ok = setup_quests.download(log=self.progress.emit)
         self.done.emit(ok)
+
+
+class GuideFetcher(QThread):
+    """Télécharge le guide d'une quête (texte + images du wiki) en arrière-plan."""
+    guide_ready = Signal(str, object, str)   # id de la quête, guide (dict ou None), erreur
+
+    def __init__(self, qid: str, wiki: str, parent=None):
+        super().__init__(parent)
+        self.qid, self.wiki = qid, wiki
+
+    def run(self):
+        try:
+            self.guide_ready.emit(self.qid, wiki_guides.fetch_guide(self.qid, self.wiki), "")
+        except Exception as e:  # noqa: BLE001
+            self.guide_ready.emit(self.qid, None, str(e)[:300])
+
+
+class DetailBrowser(QTextBrowser):
+    """Panneau de détail d'une quête. Dessine les images du guide (liens « guideimg:quête/n/largeur »)
+    à la largeur du panneau, et les redessine quand le panneau change de taille."""
+
+    def __init__(self):
+        super().__init__()
+        self.qid = None
+        self.paths: list[str] = []     # images du guide affiché (index = n° dans le guide)
+        self.img_w = 0
+        self.on_link = None            # fn(browser, QUrl)
+        self.on_rewidth = None         # fn(browser)
+        self._cache: dict[str, QImage] = {}
+        self.setOpenLinks(False)
+        self.anchorClicked.connect(lambda u: self.on_link and self.on_link(self, u))
+        self._rt = QTimer(self)
+        self._rt.setSingleShot(True)
+        self._rt.setInterval(200)
+        self._rt.timeout.connect(self._rewidth)
+
+    def target_width(self) -> int:
+        return max(160, min(1100, self.viewport().width() - 44))
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        self._rt.start()
+
+    def _rewidth(self):
+        if self.paths and abs(self.target_width() - self.img_w) > 24 and self.on_rewidth:
+            self.on_rewidth(self)
+
+    def loadResource(self, rtype, url):
+        if url.scheme() != "guideimg":
+            return super().loadResource(rtype, url)
+        key = url.toString()
+        if key not in self._cache:
+            img = QImage()
+            try:
+                _qid, n, w = url.path().split("/")
+                img = QImage(self.paths[int(n)])
+                if not img.isNull():
+                    dpr = self.devicePixelRatioF()
+                    img = img.scaledToWidth(int(int(w) * dpr), Qt.SmoothTransformation)
+                    img.setDevicePixelRatio(dpr)
+            except (ValueError, IndexError):
+                pass
+            if len(self._cache) > 40:
+                self._cache.clear()
+            self._cache[key] = img
+        return self._cache[key]
+
+
+class ZoomView(QGraphicsView):
+    """Vue d'image : molette = zoom, glisser = déplacer, double-clic = ajuster."""
+
+    def __init__(self):
+        super().__init__()
+        self.setScene(QGraphicsScene(self))   # parent = la vue, sinon Python détruit la scène
+        self.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+        self.setDragMode(QGraphicsView.ScrollHandDrag)
+        self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
+        self.setBackgroundBrush(QColor(BG))
+        self.setFrameShape(QFrame.NoFrame)
+        self.setFocusPolicy(Qt.NoFocus)
+
+    def wheelEvent(self, ev):
+        f = 1.25 if ev.angleDelta().y() > 0 else 0.8
+        z = self.transform().m11() * f
+        if 0.05 < z < 12:
+            self.scale(f, f)
+
+    def mouseDoubleClickEvent(self, ev):
+        self.fit()
+
+    def fit(self):
+        r = self.scene().sceneRect()
+        if r.width() > 0:
+            self.resetTransform()
+            self.fitInView(r, Qt.KeepAspectRatio)
+
+
+class ImageViewer(QDialog):
+    """Fenêtre d'images du guide. Reste ouverte à côté du jeu si tu veux (non bloquante).
+    ←/→ : image précédente/suivante · molette : zoom · double-clic : ajuster · Échap : fermer."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setStyleSheet(STYLE + f"QDialog {{ background:{BG}; }}")
+        self.images: list[tuple[str, str]] = []
+        self.i = 0
+        v = QVBoxLayout(self)
+        v.setContentsMargins(12, 12, 12, 12)
+        v.setSpacing(10)
+        self.view = ZoomView()
+        v.addWidget(self.view, 1)
+        row = QHBoxLayout()
+        row.setSpacing(10)
+        self.prev_b = QPushButton("◀  Previous")
+        self.prev_b.clicked.connect(lambda: self.show_image(self.i - 1))
+        self.next_b = QPushButton("Next  ▶")
+        self.next_b.clicked.connect(lambda: self.show_image(self.i + 1))
+        self.caption = QLabel()
+        self.caption.setWordWrap(True)
+        self.caption.setTextFormat(Qt.PlainText)
+        self.caption.setStyleSheet(f"font-size:15px; color:{TEXT};")
+        self.count = label("", "hint")
+        fit_b = QPushButton("Fit")
+        fit_b.clicked.connect(self.view.fit)
+        row.addWidget(self.prev_b)
+        row.addWidget(self.caption, 1)
+        row.addWidget(self.count)
+        row.addWidget(fit_b)
+        row.addWidget(self.next_b)
+        v.addLayout(row)
+        QShortcut(QKeySequence(Qt.Key_Left), self, activated=lambda: self.show_image(self.i - 1))
+        QShortcut(QKeySequence(Qt.Key_Right), self, activated=lambda: self.show_image(self.i + 1))
+        sc = (parent.screen() if parent else QGuiApplication.primaryScreen()).availableGeometry()
+        self.resize(int(sc.width() * 0.8), int(sc.height() * 0.85))
+
+    def show_images(self, title: str, images: list[tuple[str, str]], start: int = 0):
+        self.setWindowTitle(f"{title}  ·  guide")
+        self.images = images
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        self.show_image(start)
+
+    def show_image(self, i: int):
+        if not self.images:
+            return
+        self.i = max(0, min(len(self.images) - 1, i))
+        path, cap = self.images[self.i]
+        sc = self.view.scene()
+        sc.clear()
+        it = sc.addPixmap(QPixmap(path))
+        it.setTransformationMode(Qt.SmoothTransformation)
+        sc.setSceneRect(it.boundingRect())
+        self.caption.setText(cap or "")
+        self.count.setText(f"{self.i + 1} / {len(self.images)}")
+        self.prev_b.setEnabled(self.i > 0)
+        self.next_b.setEnabled(self.i < len(self.images) - 1)
+        QTimer.singleShot(0, self.view.fit)
 
 
 # --- Petits composants -------------------------------------------------------------
@@ -502,6 +662,10 @@ class Main(QWidget):
         self.friends: list[tuple[dict, qc.Shared]] = []
         self._loading = True
         self._sig = None
+        self.guides: dict[str, dict] = {}          # guides du wiki déjà chargés (id de quête -> guide)
+        self.guide_errors: dict[str, str] = {}
+        self._guide_jobs: dict[str, GuideFetcher] = {}
+        self._viewer = None
 
         # Premier lancement : choisir le mode (PvP/PvE) le plus présent dans les logs
         if first_run:
@@ -694,9 +858,10 @@ class Main(QWidget):
             hd.setSectionResizeMode(i, QHeaderView.Stretch if i in (0, map_col) else QHeaderView.ResizeToContents)
 
     def _detail(self, placeholder: str) -> QTextBrowser:
-        d = QTextBrowser()
+        d = DetailBrowser()
         d.setObjectName("detail")
-        d.setOpenExternalLinks(True)
+        d.on_link = self._detail_link
+        d.on_rewidth = lambda b: b.qid and self.render_detail(b.qid, b)
         d.setPlaceholderText(placeholder)
         d.setMinimumWidth(300)
         return d
@@ -706,9 +871,9 @@ class Main(QWidget):
         sp.setHandleWidth(12)
         sp.addWidget(a)
         sp.addWidget(b)
-        sp.setStretchFactor(0, 3)
-        sp.setStretchFactor(1, 2)
-        sp.setSizes([640, 420])
+        sp.setStretchFactor(0, 1)
+        sp.setStretchFactor(1, 1)
+        sp.setSizes([600, 540])   # panneau de droite assez large pour les images du guide
         return sp
 
     def _page_mine(self):
@@ -899,7 +1064,9 @@ class Main(QWidget):
         cv.addWidget(caps("Privacy"))
         note = label(
             "The app only reads Tarkov's log files (read-only), never touches the game or its memory, "
-            "and only goes online when you click “Update”. Nothing is sent: sharing only happens through "
+            "and only goes online when you click “Update” or open a quest whose guide pictures aren't "
+            "downloaded yet (fetched once from the wiki, then kept offline). Nothing about you is sent: sharing "
+            "only happens through "
             "the code you copy.\n\nLimitation: Tarkov only records quests started, completed or failed during "
             "sessions whose logs are still on your PC. Older quests are inferred from prerequisites; fix the "
             "rest with a right-click in “My quests”.", "hint")
@@ -1144,9 +1311,13 @@ class Main(QWidget):
         return (f"<p style='margin-top:16px;margin-bottom:4px;color:{DIM};font-family:\"{HEAD_FONT}\";font-weight:600;"
                 f"font-size:13px;font-weight:600'>{text}</p>")
 
-    def show_detail(self, item, browser: QTextBrowser):
+    def show_detail(self, item, browser: DetailBrowser):
         qid = item.data(0, Qt.UserRole) if item else None
-        t = self.tasks.get(qid) if qid else None
+        if qid:
+            self.render_detail(qid, browser)
+
+    def render_detail(self, qid: str, browser: DetailBrowser):
+        t = self.tasks.get(qid)
         if not t:
             return
         lang = self.lang
@@ -1191,11 +1362,126 @@ class Main(QWidget):
             h.append(f"<tr><td style='color:{ACCENT}' valign='top'>▸</td>"
                      f"<td style='color:{TEXT}'>{esc(d)}{opt}{maps}</td></tr>")
         h.append("</table>")
+        h.append(self._guide_html(t, browser))
         if t.wiki:
             h.append(f"<p style='margin-top:16px'><a style='color:{ACCENT};text-decoration:none' "
                      f"href='{esc(t.wiki)}'>Open on the wiki ↗</a></p>")
         h.append("</div>")
+        same = browser.qid == qid          # même quête redessinée : on garde la position de défilement
+        pos = browser.verticalScrollBar().value()
+        browser.qid = qid
         browser.setHtml("".join(h))
+        if same:
+            QTimer.singleShot(0, lambda: browser.verticalScrollBar().setValue(pos))
+
+    # ------------------------------------------------------ Guide du wiki
+    def get_guide(self, qid: str):
+        g = self.guides.get(qid)
+        if g is None:
+            g = wiki_guides.load_guide(qid)
+            if g is not None:
+                self.guides[qid] = g
+        return g
+
+    def _guide_html(self, t: qc.Task, browser: DetailBrowser) -> str:
+        browser.paths = []
+        if not t.wiki:
+            return ""
+        qid = t.id
+        link = f"style='color:{DIM};text-decoration:none;font-weight:400'"
+        g = self.get_guide(qid)
+        refresh = (f"&nbsp;&nbsp;&nbsp;<a {link} href='guidefetch:{qid}'>↻ refresh</a>"
+                   if g is not None and qid not in self._guide_jobs else "")
+        h = [self._caption_html(f"GUIDE{refresh}")]
+        if g is None:
+            if qid in self.guide_errors:
+                h.append(f"<p style='color:{RED}'>Couldn't load the guide from the wiki.<br>"
+                         f"<span style='color:{DIM};font-size:12px'>{esc(self.guide_errors[qid])}</span></p>"
+                         f"<p><a style='color:{ACCENT};text-decoration:none' href='guidefetch:{qid}'>"
+                         "↻ Try again</a></p>")
+            else:
+                self.fetch_guide(qid, t.wiki)
+                h.append(f"<p style='color:{MUTED}'>Loading pictures from the wiki…</p>")
+            return "".join(h)
+        browser.paths = [im.get("path", "") for im in g.get("images", [])]
+        w = browser.img_w = browser.target_width()
+        shown = 0
+        for kind, val in g.get("blocks", []):
+            if kind == "h":
+                h.append(f"<p style='margin-top:14px;margin-bottom:2px;color:{ACCENT};font-weight:600'>{esc(val)}</p>")
+            elif kind == "p":
+                h.append(f"<p style='margin-top:4px;margin-bottom:4px;color:{TEXT}'>{esc(val)}</p>")
+            elif kind == "img":
+                path = browser.paths[val] if val < len(browser.paths) else ""
+                if not path or not os.path.exists(path):
+                    continue
+                sz = QImageReader(path).size()
+                hh = f" height='{int(w * sz.height() / sz.width())}'" if sz.width() > 0 else ""
+                cap = g["images"][val].get("caption", "")
+                h.append(f"<p style='margin-top:12px;margin-bottom:2px'><a href='guide:{qid}/{val}' "
+                         f"title='Click to enlarge'><img src='guideimg:{qid}/{val}/{w}' width='{w}'{hh}></a></p>")
+                if cap:
+                    h.append(f"<p style='margin-top:2px;color:{MUTED};font-size:13px'>{esc(cap)}</p>")
+                shown += 1
+        if not g.get("blocks"):
+            h.append(f"<p style='color:{MUTED}'>The wiki has no guide for this quest.</p>")
+        elif shown:
+            h.append(f"<p style='color:{DIM};font-size:12px'>Click a picture to enlarge it.</p>")
+        return "".join(h)
+
+    def fetch_guide(self, qid: str, wiki: str):
+        if qid in self._guide_jobs:
+            return
+        job = GuideFetcher(qid, wiki, self)
+        job.guide_ready.connect(self._guide_done)
+        job.finished.connect(lambda: self._guide_jobs.pop(qid, None))
+        job.finished.connect(job.deleteLater)
+        self._guide_jobs[qid] = job
+        job.start()
+
+    def _guide_done(self, qid: str, g, err: str):
+        self._guide_jobs.pop(qid, None)
+        if g is not None:
+            self.guides[qid] = g
+            self.guide_errors.pop(qid, None)
+        else:
+            self.guide_errors[qid] = err
+        for b in (self.mine_detail, self.common_detail):
+            if b.qid == qid:
+                self.render_detail(qid, b)
+
+    def _detail_link(self, browser: DetailBrowser, url: QUrl):
+        scheme = url.scheme()
+        if scheme == "guide":
+            qid, n = url.path().split("/")
+            self.open_guide_image(qid, int(n))
+        elif scheme == "guidefetch":
+            qid = url.path()
+            t = self.tasks.get(qid)
+            if t and t.wiki:
+                self.guides.pop(qid, None)
+                self.guide_errors.pop(qid, None)
+                self.fetch_guide(qid, t.wiki)
+                self.render_detail(qid, browser)
+        else:
+            QDesktopServices.openUrl(url)
+
+    def open_guide_image(self, qid: str, n: int):
+        g = self.get_guide(qid)
+        t = self.tasks.get(qid)
+        if not g or not t:
+            return
+        imgs, start = [], 0
+        for i, im in enumerate(g.get("images", [])):
+            if im.get("path") and os.path.exists(im["path"]):
+                if i == n:
+                    start = len(imgs)
+                imgs.append((im["path"], im.get("caption", "")))
+        if not imgs:
+            return
+        if self._viewer is None:
+            self._viewer = ImageViewer(self)
+        self._viewer.show_images(t.label(self.lang), imgs, start)
 
     # ------------------------------------------------------------ Squad
     def load_friends(self):

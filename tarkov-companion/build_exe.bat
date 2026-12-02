@@ -21,7 +21,7 @@ echo Using:
 %PY% -m PyInstaller --noconfirm --clean --windowed --name TarkovCompanion ^
   --icon tarkov_mapper\icon.ico --paths tarkov_mapper --paths quetes ^
   --hidden-import core --hidden-import setup_maps --hidden-import setup_data ^
-  --hidden-import quests_core --hidden-import setup_quests ^
+  --hidden-import quests_core --hidden-import setup_quests --hidden-import wiki_guides ^
   --add-data "tarkov_mapper\extracts_snapshot.json;." ^
   --add-data "quetes\icon.ico;." ^
   --distpath dist --workpath build main.py || (echo Build failed & pause & exit /b 1)
