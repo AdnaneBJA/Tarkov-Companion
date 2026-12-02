@@ -1,0 +1,20 @@
+# Python / tooling
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Builds
+tarkov-companion/build/
+tarkov-companion/dist/
+*.spec
+tarkov-quetes.zip
+
+# Downloaded data (re-downloadable)
+maps_cache/
+quetes/data/
+
+# Personal settings (paths, friends' codes, window position)
+config.json
+companion.json
+python_path.txt

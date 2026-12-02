@@ -1,0 +1,7 @@
+[project]
+name = "tarkov-mapper"
+version = "0.1.0"
+requires-python = ">=3.10"
+dependencies = [
+    "pyside6>=6.6",
+]
