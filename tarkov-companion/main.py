@@ -36,6 +36,7 @@ from PySide6.QtGui import QFont, QFontDatabase, QImageReader  # noqa: E402
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QFrame, QHBoxLayout, QLabel, QMenu,  # noqa: E402
                                QPushButton, QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget)
 
+import logo  # noqa: E402
 import mapper  # noqa: E402
 import quests_app  # noqa: E402
 
@@ -76,7 +77,7 @@ class Companion(QWidget):
         super().__init__()
         self.setObjectName("companion")
         self.setWindowTitle(APP_NAME)
-        self.setWindowIcon(mapper.make_icon())
+        self.setWindowIcon(logo.make_icon())
         self.setMinimumSize(640, 420)
         self.setStyleSheet(STYLE)
         self.cfg = load_cfg()
@@ -94,7 +95,7 @@ class Companion(QWidget):
         bl.setContentsMargins(12, 4, 12, 0)
         bl.setSpacing(10)
         ico = QLabel(bar)
-        ico.setPixmap(mapper.make_icon().pixmap(20, 20))
+        ico.setPixmap(logo.make_icon().pixmap(20, 20))
         bl.addWidget(ico)
         bl.addWidget(QLabel(APP_NAME.upper(), bar, objectName="companiontitle"))
         bl.addSpacing(18)
@@ -154,7 +155,7 @@ class Companion(QWidget):
         super().closeEvent(ev)
 
     def _setup_tray(self):
-        self.tray = QSystemTrayIcon(mapper.make_icon(), self)
+        self.tray = QSystemTrayIcon(logo.make_icon(), self)
         self.tray.setToolTip(APP_NAME)
         menu = QMenu()
         menu.addAction("Show", lambda: (self.showNormal(), self.raise_(), self.activateWindow()))
@@ -177,10 +178,22 @@ def startup(w: Companion):
         w.quests_page.offer_download()
 
 
+def set_windows_app_id():
+    """Sous Windows, sans ça la barre des tâches regroupe la fenêtre sous python.exe
+    et affiche le logo de Python au lieu de celui de l'application."""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("TarkovCompanion.App")
+        except (AttributeError, OSError):
+            pass
+
+
 def main():
+    set_windows_app_id()
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
-    app.setWindowIcon(mapper.make_icon())
+    app.setWindowIcon(logo.make_icon())
     fams = set(QFontDatabase.families())
     f = QFont(quests_app.UI_FONT if quests_app.UI_FONT in fams else "Segoe UI")
     f.setPointSize(10)
