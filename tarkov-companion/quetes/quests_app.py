@@ -381,7 +381,7 @@ class FilterBar(QWidget):
         self.search.setObjectName("search")
         self.search.setPlaceholderText("Search quests, traders or maps…   (Ctrl+F)")
         self.search.setClearButtonEnabled(True)
-        self.search.textChanged.connect(self.changed.emit)
+        self.search.textChanged.connect(lambda _text: self.changed.emit())
         row.addWidget(self.search, 1)
         self.view = None
         if view_items:
