@@ -19,7 +19,7 @@ echo Using:
 
 %PY% -m pip install --upgrade pyinstaller || (echo PyInstaller installation failed & pause & exit /b 1)
 %PY% -m PyInstaller --noconfirm --clean --windowed --name TarkovCompanion ^
-  --icon tarkov_mapper\icon.ico --paths tarkov_mapper --paths quetes ^
+  --icon icon.ico --paths tarkov_mapper --paths quetes ^
   --hidden-import core --hidden-import setup_maps --hidden-import setup_data ^
   --hidden-import quests_core --hidden-import setup_quests ^
   --add-data "tarkov_mapper\extracts_snapshot.json;." ^
