@@ -12,11 +12,12 @@ import html as _html
 import json
 import os
 import sys
+import threading
 import time
 from collections import Counter
 from datetime import datetime
 
-from PySide6.QtCore import QDate, QPoint, QRect, QSize, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtCore import QDate, QObject, QPoint, QRect, QSize, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import (QAction, QBrush, QColor, QDesktopServices, QFont, QFontDatabase, QGuiApplication,
                            QIcon, QImage, QImageReader, QKeySequence, QPainter, QPixmap, QShortcut)
 from PySide6.QtWidgets import (
@@ -183,19 +184,88 @@ class Downloader(QThread):
         self.done.emit(ok)
 
 
-class GuideFetcher(QThread):
-    """Télécharge le guide d'une quête (texte + images du wiki) en arrière-plan."""
-    guide_ready = Signal(str, object, str)   # id de la quête, guide (dict ou None), erreur
+class GuideSignals(QObject):
+    """Ponts entre les threads de téléchargement et l'interface."""
+    page = Signal(str, object)          # quête, guide partiel (texte + images pas encore là)
+    image = Signal(str, int, str)       # quête, n° d'image, chemin du fichier
+    done = Signal(str, object, str)     # quête, guide complet (ou None), erreur
+    prefetched = Signal(str)            # quête téléchargée en arrière-plan
 
-    def __init__(self, qid: str, wiki: str, parent=None):
-        super().__init__(parent)
-        self.qid, self.wiki = qid, wiki
 
-    def run(self):
+class GuideLoader:
+    """Téléchargement des guides du wiki.
+    - fetch() : la quête cliquée, tout de suite et progressivement (texte, puis chaque image).
+    - prefetch() : file d'attente en arrière-plan (quêtes actives puis disponibles), 3 quêtes à la fois,
+      pour que les guides soient déjà sur le disque quand tu cliques.
+    Threads « daemon » : fermer l'application en plein téléchargement ne pose pas de problème."""
+
+    PREFETCH_WORKERS = 3
+
+    def __init__(self):
+        self.sig = GuideSignals()
+        self.busy: set[str] = set()      # quêtes en cours de téléchargement
+        self._queue: list[tuple[str, str]] = []
+        self._queued: set[str] = set()
+        self._lock = threading.Lock()
+        self._wake = threading.Event()
+        for _ in range(self.PREFETCH_WORKERS):
+            threading.Thread(target=self._prefetch_loop, daemon=True, name="guide-prefetch").start()
+
+    def fetch(self, qid: str, wiki: str) -> bool:
+        with self._lock:
+            if qid in self.busy:
+                return False
+            self.busy.add(qid)
+        threading.Thread(target=self._fetch, args=(qid, wiki), daemon=True, name="guide-fetch").start()
+        return True
+
+    def _fetch(self, qid: str, wiki: str):
+        g, err = None, ""
         try:
-            self.guide_ready.emit(self.qid, wiki_guides.fetch_guide(self.qid, self.wiki), "")
+            g = wiki_guides.fetch_guide(qid, wiki, on_page=lambda pg: self.sig.page.emit(qid, pg),
+                                        on_image=lambda n, path: self.sig.image.emit(qid, n, path))
         except Exception as e:  # noqa: BLE001
-            self.guide_ready.emit(self.qid, None, str(e)[:300])
+            err = str(e)[:300]
+        finally:
+            with self._lock:
+                self.busy.discard(qid)
+        self.sig.done.emit(qid, g, err)
+
+    def prefetch(self, items: list[tuple[str, str]]):
+        with self._lock:
+            for qid, wiki in items:
+                if wiki and qid not in self._queued:
+                    self._queued.add(qid)
+                    self._queue.append((qid, wiki))
+        self._wake.set()
+
+    def _prefetch_loop(self):
+        time.sleep(3)                    # laisse l'application démarrer tranquillement
+        fails = 0
+        while True:
+            self._wake.wait()
+            with self._lock:
+                if not self._queue:
+                    self._wake.clear()
+                    continue
+                qid, wiki = self._queue.pop(0)
+                if qid in self.busy:
+                    continue
+                self.busy.add(qid)
+            try:
+                if not wiki_guides.is_cached(qid):
+                    wiki_guides.fetch_guide(qid, wiki)
+                    self.sig.prefetched.emit(qid)
+                    fails = 0
+                    time.sleep(0.2)      # on reste poli avec le wiki
+            except Exception:  # noqa: BLE001
+                fails += 1
+            finally:
+                with self._lock:
+                    self.busy.discard(qid)
+            if fails >= 3:               # pas de réseau ? on réessaie plus tard
+                time.sleep(120)
+                fails = 0
 
 
 class DetailBrowser(QTextBrowser):
@@ -228,6 +298,21 @@ class DetailBrowser(QTextBrowser):
         if self.paths and abs(self.target_width() - self.img_w) > 24 and self.on_rewidth:
             self.on_rewidth(self)
 
+    def _placeholder(self, w: int, h: int) -> QImage:
+        """Cadre « Loading picture… » à la taille de l'image, en attendant qu'elle arrive."""
+        dpr = self.devicePixelRatioF()
+        img = QImage(int(w * dpr), int(h * dpr), QImage.Format_ARGB32_Premultiplied)
+        img.setDevicePixelRatio(dpr)
+        img.fill(QColor(PANEL2))
+        p = QPainter(img)
+        p.setPen(QColor(MUTED))
+        f = QFont(UI_FONT)
+        f.setPixelSize(14)
+        p.setFont(f)
+        p.drawText(QRect(0, 0, w, h), Qt.AlignCenter, "Loading picture…")
+        p.end()
+        return img
+
     def loadResource(self, rtype, url):
         if url.scheme() != "guideimg":
             return super().loadResource(rtype, url)
@@ -235,12 +320,22 @@ class DetailBrowser(QTextBrowser):
         if key not in self._cache:
             img = QImage()
             try:
-                _qid, n, w = url.path().split("/")
-                img = QImage(self.paths[int(n)])
-                if not img.isNull():
+                _qid, n, w, h, ready = url.path().split("/")
+                if ready != "1":
+                    img = self._placeholder(int(w), int(h))
+                else:
+                    # Décodage directement à la taille affichée (bien plus rapide que pleine taille + réduction)
                     dpr = self.devicePixelRatioF()
-                    img = img.scaledToWidth(int(int(w) * dpr), Qt.SmoothTransformation)
-                    img.setDevicePixelRatio(dpr)
+                    tw = int(int(w) * dpr)
+                    reader = QImageReader(self.paths[int(n)])
+                    sz = reader.size()
+                    if sz.width() > tw:
+                        reader.setScaledSize(QSize(tw, max(1, round(sz.height() * tw / sz.width()))))
+                    img = reader.read()
+                    if not img.isNull():
+                        if img.width() != tw:
+                            img = img.scaledToWidth(tw, Qt.SmoothTransformation)
+                        img.setDevicePixelRatio(dpr)
             except (ValueError, IndexError):
                 pass
             if len(self._cache) > 40:
@@ -664,7 +759,19 @@ class Main(QWidget):
         self._sig = None
         self.guides: dict[str, dict] = {}          # guides du wiki déjà chargés (id de quête -> guide)
         self.guide_errors: dict[str, str] = {}
-        self._guide_jobs: dict[str, GuideFetcher] = {}
+        self.partial_guides: dict[str, dict] = {}   # guides en cours de téléchargement (affichés au fur et à mesure)
+        self.loader = GuideLoader()
+        self.loader.sig.page.connect(self._guide_page)
+        self.loader.sig.image.connect(self._guide_image)
+        self.loader.sig.done.connect(self._guide_done)
+        self.loader.sig.prefetched.connect(self._guide_prefetched)
+        self._rerender: set[str] = set()
+        self._files_ok: set[str] = set()
+        self._ratios: dict[str, float] = {}
+        self._rerender_timer = QTimer(self)
+        self._rerender_timer.setSingleShot(True)
+        self._rerender_timer.setInterval(80)
+        self._rerender_timer.timeout.connect(self._do_rerender)
         self._viewer = None
 
         # Premier lancement : choisir le mode (PvP/PvE) le plus présent dans les logs
@@ -1064,9 +1171,9 @@ class Main(QWidget):
         cv.addWidget(caps("Privacy"))
         note = label(
             "The app only reads Tarkov's log files (read-only), never touches the game or its memory, "
-            "and only goes online when you click “Update” or open a quest whose guide pictures aren't "
-            "downloaded yet (fetched once from the wiki, then kept offline). Nothing about you is sent: sharing "
-            "only happens through "
+            "and only goes online to download public data: the quest list (when you click “Update”) and the "
+            "wiki guide pictures of your active and available quests (fetched once in the background, then "
+            "kept offline). Nothing about you is sent: sharing only happens through "
             "the code you copy.\n\nLimitation: Tarkov only records quests started, completed or failed during "
             "sessions whose logs are still on your PC. Older quests are inferred from prerequisites; fix the "
             "rest with a right-click in “My quests”.", "hint")
@@ -1160,6 +1267,7 @@ class Main(QWidget):
         self.logs_dot.setText(f"<span style='color:{dot}'>●</span>&nbsp; {txt}")
         self.fill_mine()
         self.fill_common()
+        self._queue_prefetch()
 
     # ------------------------------------------------------- My quests
     def _status_item(self, item: QTreeWidgetItem, col: int, st: str, manual: bool = False):
@@ -1390,18 +1498,22 @@ class Main(QWidget):
         qid = t.id
         link = f"style='color:{DIM};text-decoration:none;font-weight:400'"
         g = self.get_guide(qid)
+        loading = qid in self.loader.busy
         refresh = (f"&nbsp;&nbsp;&nbsp;<a {link} href='guidefetch:{qid}'>↻ refresh</a>"
-                   if g is not None and qid not in self._guide_jobs else "")
+                   if g is not None and not loading else "")
         h = [self._caption_html(f"GUIDE{refresh}")]
         if g is None:
-            if qid in self.guide_errors:
+            g = self.partial_guides.get(qid)
+        if g is None:
+            if qid in self.guide_errors and not loading:
                 h.append(f"<p style='color:{RED}'>Couldn't load the guide from the wiki.<br>"
                          f"<span style='color:{DIM};font-size:12px'>{esc(self.guide_errors[qid])}</span></p>"
                          f"<p><a style='color:{ACCENT};text-decoration:none' href='guidefetch:{qid}'>"
                          "↻ Try again</a></p>")
             else:
-                self.fetch_guide(qid, t.wiki)
-                h.append(f"<p style='color:{MUTED}'>Loading pictures from the wiki…</p>")
+                if not loading:
+                    self.loader.fetch(qid, t.wiki)
+                h.append(f"<p style='color:{MUTED}'>Loading the guide from the wiki…</p>")
             return "".join(h)
         browser.paths = [im.get("path", "") for im in g.get("images", [])]
         w = browser.img_w = browser.target_width()
@@ -1411,17 +1523,19 @@ class Main(QWidget):
                 h.append(f"<p style='margin-top:14px;margin-bottom:2px;color:{ACCENT};font-weight:600'>{esc(val)}</p>")
             elif kind == "p":
                 h.append(f"<p style='margin-top:4px;margin-bottom:4px;color:{TEXT}'>{esc(val)}</p>")
-            elif kind == "img":
-                path = browser.paths[val] if val < len(browser.paths) else ""
-                if not path or not os.path.exists(path):
-                    continue
-                sz = QImageReader(path).size()
-                hh = f" height='{int(w * sz.height() / sz.width())}'" if sz.width() > 0 else ""
-                cap = g["images"][val].get("caption", "")
-                h.append(f"<p style='margin-top:12px;margin-bottom:2px'><a href='guide:{qid}/{val}' "
-                         f"title='Click to enlarge'><img src='guideimg:{qid}/{val}/{w}' width='{w}'{hh}></a></p>")
-                if cap:
-                    h.append(f"<p style='margin-top:2px;color:{MUTED};font-size:13px'>{esc(cap)}</p>")
+            elif kind == "img" and val < len(browser.paths):
+                im = g["images"][val]
+                path = browser.paths[val]
+                ready = bool(path) and self._file_exists(path)
+                if not ready and (im.get("error") or qid not in self.partial_guides):
+                    continue                                   # image introuvable : on la saute
+                hh = max(40, int(w * self._img_ratio(im, path if ready else "")))
+                img = f"<img src='guideimg:{qid}/{val}/{w}/{hh}/{int(ready)}' width='{w}' height='{hh}'>"
+                if ready:
+                    img = f"<a href='guide:{qid}/{val}' title='Click to enlarge'>{img}</a>"
+                h.append(f"<p style='margin-top:12px;margin-bottom:2px'>{img}</p>")
+                if im.get("caption"):
+                    h.append(f"<p style='margin-top:2px;color:{MUTED};font-size:13px'>{esc(im['caption'])}</p>")
                 shown += 1
         if not g.get("blocks"):
             h.append(f"<p style='color:{MUTED}'>The wiki has no guide for this quest.</p>")
@@ -1429,26 +1543,67 @@ class Main(QWidget):
             h.append(f"<p style='color:{DIM};font-size:12px'>Click a picture to enlarge it.</p>")
         return "".join(h)
 
-    def fetch_guide(self, qid: str, wiki: str):
-        if qid in self._guide_jobs:
-            return
-        job = GuideFetcher(qid, wiki, self)
-        job.guide_ready.connect(self._guide_done)
-        job.finished.connect(lambda: self._guide_jobs.pop(qid, None))
-        job.finished.connect(job.deleteLater)
-        self._guide_jobs[qid] = job
-        job.start()
+    def _file_exists(self, path: str) -> bool:
+        if path in self._files_ok:
+            return True
+        ok = os.path.exists(path)
+        if ok:
+            self._files_ok.add(path)
+        return ok
+
+    def _img_ratio(self, im: dict, path: str) -> float:
+        """Hauteur / largeur : donnée par le wiki, sinon lue une fois dans le fichier (lent : ~5 ms)."""
+        if im.get("ratio"):
+            return float(im["ratio"])
+        if path and path not in self._ratios:
+            sz = QImageReader(path).size()
+            self._ratios[path] = sz.height() / sz.width() if sz.width() > 0 else 0.5625
+        return self._ratios.get(path, 0.5625)
+
+    def _queue_prefetch(self):
+        """Télécharge en arrière-plan les guides des quêtes actives, puis disponibles."""
+        order = {qc.ACTIVE: 0, qc.AVAILABLE: 1}
+        todo = []
+        for qid, st in self.status.items():
+            t = self.tasks.get(qid)
+            if st in order and t and t.wiki and not wiki_guides.is_cached(qid):
+                todo.append((order[st], t.min_level or 0, qid, t.wiki))
+        self.loader.prefetch([(qid, wiki) for _o, _l, qid, wiki in sorted(todo)])
+
+    def _schedule_rerender(self, qid: str):
+        self._rerender.add(qid)
+        self._rerender_timer.start()
+
+    def _do_rerender(self):
+        qids, self._rerender = self._rerender, set()
+        for b in (self.mine_detail, self.common_detail):
+            if b.qid in qids:
+                self.render_detail(b.qid, b)
+
+    def _guide_page(self, qid: str, g):
+        for im in g.get("images", []):
+            im["path"] = ""
+        self.partial_guides[qid] = g
+        self._schedule_rerender(qid)
+
+    def _guide_image(self, qid: str, n: int, path: str):
+        g = self.partial_guides.get(qid)
+        if g and n < len(g["images"]):
+            g["images"][n]["path"] = path
+            self._schedule_rerender(qid)
 
     def _guide_done(self, qid: str, g, err: str):
-        self._guide_jobs.pop(qid, None)
+        self.partial_guides.pop(qid, None)
         if g is not None:
             self.guides[qid] = g
             self.guide_errors.pop(qid, None)
         else:
             self.guide_errors[qid] = err
-        for b in (self.mine_detail, self.common_detail):
-            if b.qid == qid:
-                self.render_detail(qid, b)
+        self._schedule_rerender(qid)
+
+    def _guide_prefetched(self, qid: str):
+        self.guides.pop(qid, None)        # relu depuis le disque au prochain affichage
+        self._schedule_rerender(qid)
 
     def _detail_link(self, browser: DetailBrowser, url: QUrl):
         scheme = url.scheme()
@@ -1458,16 +1613,16 @@ class Main(QWidget):
         elif scheme == "guidefetch":
             qid = url.path()
             t = self.tasks.get(qid)
-            if t and t.wiki:
+            if t and t.wiki and qid not in self.loader.busy:
                 self.guides.pop(qid, None)
                 self.guide_errors.pop(qid, None)
-                self.fetch_guide(qid, t.wiki)
+                self.loader.fetch(qid, t.wiki)
                 self.render_detail(qid, browser)
         else:
             QDesktopServices.openUrl(url)
 
     def open_guide_image(self, qid: str, n: int):
-        g = self.get_guide(qid)
+        g = self.get_guide(qid) or self.partial_guides.get(qid)
         t = self.tasks.get(qid)
         if not g or not t:
             return

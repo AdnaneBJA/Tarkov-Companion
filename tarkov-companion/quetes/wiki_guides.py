@@ -10,11 +10,12 @@ import html as _html
 import json
 import os
 import re
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from setup_quests import DATA_DIR
 
@@ -89,22 +90,27 @@ def guide_section(page_html: str) -> str:
 
 
 def parse_guide(section: str) -> dict:
-    """Section Guide -> {'blocks': [...], 'images': [{'url', 'caption'}]}, dans l'ordre du wiki.
-    blocks : ["h", sous-titre] | ["p", paragraphe] | ["img", n° dans images]."""
+    """Section Guide -> {'blocks': [...], 'images': [{'url', 'caption', 'ratio'}]}, dans l'ordre du wiki.
+    blocks : ["h", sous-titre] | ["p", paragraphe] | ["img", n° dans images].
+    ratio = hauteur / largeur (pour réserver la place de l'image avant son téléchargement)."""
     images, index = [], {}
 
     def img_token(m):
-        a = _attrs(m.group(0))
+        a, img = _attrs(m.group(1)), _attrs(m.group(2) or "")
         url = a.get("href", "")
         if not url.startswith("https://static.wikia.nocookie.net/") or url in index:
             return ""
         index[url] = len(images)
-        images.append({"url": url, "caption": a.get("title", "")})
+        try:
+            ratio = round(int(img["height"]) / int(img["width"]), 4)
+        except (KeyError, ValueError, ZeroDivisionError):
+            ratio = 0.5625
+        images.append({"url": url, "caption": a.get("title", ""), "ratio": ratio})
         return f"\n@@IMG{index[url]}@@\n"
 
     body = re.sub(r"<table.*?</table>", "", section, flags=re.S)          # tableau des objets de quête
     body = re.sub(r'<span class="mw-editsection">.*?\]</span>\s*</span>', "", body, flags=re.S)
-    body = re.sub(r'<a\s[^>]*class="mw-file-description[^"]*"[^>]*>', img_token, body)
+    body = re.sub(r'(<a\s[^>]*class="mw-file-description[^"]*"[^>]*>)(\s*<img[^>]*>)?', img_token, body)
     body = re.sub(r'<div class="(gallerytext|thumbcaption)">.*?</div>|<figcaption>.*?</figcaption>', "",
                   body, flags=re.S)                                        # légendes : déjà dans « title »
     body = re.sub(r"<(h3|h4)[^>]*>", "\n@@H@@", body)
@@ -140,21 +146,41 @@ def _file_name(url: str, ctype: str) -> str:
     return stem + EXT.get(ctype, ".img")
 
 
+def _existing(url: str) -> str:
+    """Nom du fichier si cette image est déjà téléchargée (partagée entre quêtes, ou ↻)."""
+    for ext in set(EXT.values()):
+        name = _file_name(url, next(k for k, v in EXT.items() if v == ext))
+        if os.path.exists(os.path.join(IMG_DIR, name)):
+            return name
+    return ""
+
+
 def _download_image(url: str) -> str:
     """Télécharge une image (version réduite, sinon l'originale) ; renvoie le nom du fichier."""
+    name = _existing(url)
+    if name:
+        return name
     try:
-        data, ctype = _get_urllib(_scaled(url), 15)   # le wiki refuse parfois la version réduite (503)
+        # Le wiki refuse parfois la version réduite (503) ou met longtemps à la générer :
+        # au-delà de 6 s, on prend l'originale (presque toujours instantanée).
+        data, ctype = _get_urllib(_scaled(url), 6)
     except Exception:  # noqa: BLE001
         data, ctype = http_get(url)
     name = _file_name(url, ctype)
-    with open(os.path.join(IMG_DIR, name), "wb") as f:
+    part = os.path.join(IMG_DIR, f"{name}.{threading.get_ident()}.part")
+    with open(part, "wb") as f:
         f.write(data)
+    os.replace(part, os.path.join(IMG_DIR, name))   # jamais d'image à moitié écrite
     return name
 
 
 # --- Cache ------------------------------------------------------------------------------
 def guide_path(qid: str) -> str:
     return os.path.join(GUIDES_DIR, f"{qid}.json")
+
+
+def is_cached(qid: str) -> bool:
+    return os.path.exists(guide_path(qid))
 
 
 def load_guide(qid: str) -> dict | None:
@@ -168,29 +194,41 @@ def load_guide(qid: str) -> dict | None:
     return g
 
 
-def fetch_guide(qid: str, wiki_url: str) -> dict:
-    """Télécharge la section Guide + ses images, l'enregistre et la renvoie (lève OSError)."""
+def fetch_page(wiki_url: str) -> dict:
+    """Lit la section Guide sur le wiki (texte + liste des images, rien d'enregistré)."""
     page = page_from_url(wiki_url)
     q = urllib.parse.urlencode({"action": "parse", "page": page, "prop": "text", "format": "json",
                                 "formatversion": 2, "redirects": 1})
     raw, _ = http_get(f"{API}?{q}")
     try:
-        data = json.loads(raw)
-        page_html = data["parse"]["text"]
+        page_html = json.loads(raw)["parse"]["text"]
     except (ValueError, KeyError, TypeError):
         raise OSError("unexpected answer from the wiki: " + raw[:150].decode("utf-8", "replace"))
-    g = parse_guide(guide_section(page_html))
+    return {"page": page, "wiki": wiki_url, **parse_guide(guide_section(page_html))}
+
+
+def fetch_guide(qid: str, wiki_url: str, on_page=None, on_image=None) -> dict:
+    """Télécharge la section Guide + ses images, l'enregistre et la renvoie (lève OSError).
+    on_page(guide) : dès que le texte est lu ; on_image(n, chemin) : à chaque image arrivée.
+    (Appelés depuis des threads de téléchargement.)"""
+    g = fetch_page(wiki_url)
+    if on_page:
+        on_page(json.loads(json.dumps(g)))   # copie
     os.makedirs(IMG_DIR, exist_ok=True)
     with ThreadPoolExecutor(4) as ex:
-        results = list(ex.map(lambda im: _safe(_download_image, im["url"]), g["images"]))
-    for im, (name, err) in zip(g["images"], results):
-        im["file"] = name or ""
-        if err:
-            im["error"] = err
+        futs = {ex.submit(_safe, _download_image, im["url"]): i for i, im in enumerate(g["images"])}
+        for fut in as_completed(futs):
+            i = futs[fut]
+            name, err = fut.result()
+            g["images"][i]["file"] = name or ""
+            if err:
+                g["images"][i]["error"] = err
+            elif on_image:
+                on_image(i, os.path.join(IMG_DIR, name))
     if g["images"] and all(im.get("error") for im in g["images"]):
         raise OSError("could not download the images: " + g["images"][0]["error"])
-    out = {"fetched": time.time(), "page": page, "wiki": wiki_url, **g}
-    tmp = guide_path(qid) + ".tmp"
+    out = {"fetched": time.time(), **g}
+    tmp = f"{guide_path(qid)}.{threading.get_ident()}.tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(out, f, ensure_ascii=False, indent=1)
     os.replace(tmp, guide_path(qid))
