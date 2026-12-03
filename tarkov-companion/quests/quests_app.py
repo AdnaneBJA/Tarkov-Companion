@@ -1,10 +1,10 @@
-"""Shared Quests : tes quêtes Tarkov par trader ou par map, et celles que tu as
-en commun avec tes amis.
+"""Shared Quests: your Tarkov quests by trader or by map, and the ones you have
+in common with your friends.
 
-- Lit les logs locaux de Tarkov en lecture seule (quêtes démarrées / terminées).
-- Aucune connexion pendant l'utilisation : les quêtes viennent de data/quests.json
-  (téléchargé une fois depuis tarkov.dev).
-- Le partage se fait par un « code de progression » à copier-coller.
+- Reads Tarkov's local logs, read-only (quests started / completed).
+- No connection while in use: quests come from data/quests.json
+  (downloaded once from tarkov.dev).
+- Sharing works through a copy-pasted "progress code".
 """
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ from PySide6.QtCore import QDate, QObject, QPoint, QRect, QSize, Qt, QThread, QT
 from PySide6.QtGui import (QAction, QBrush, QColor, QDesktopServices, QFont, QFontDatabase, QGuiApplication,
                            QIcon, QImage, QImageReader, QKeySequence, QPainter, QPixmap, QShortcut)
 from PySide6.QtWidgets import (
-    QApplication, QButtonGroup, QCheckBox, QComboBox, QDateEdit, QDialog, QFileDialog, QFrame, QGraphicsScene,
+    QApplication, QButtonGroup, QCheckBox, QDateEdit, QDialog, QFileDialog, QFrame, QGraphicsScene,
     QGraphicsView, QGridLayout,
     QHBoxLayout, QHeaderView, QLabel, QLayout, QLineEdit, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
     QSizePolicy, QSplitter, QStackedWidget, QTextBrowser, QTreeWidget, QTreeWidgetItem,
@@ -39,23 +39,23 @@ RES = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
 CONFIG = os.environ.get("TQ_CONFIG", os.path.join(HERE, "config.json"))
 QUESTS_FILE = setup_quests.QUESTS_FILE
 
-# --- Palette « terminal de terrain » ------------------------------------------
+# --- "Field terminal" palette ------------------------------------------
 BG, PANEL, PANEL2, LINE = "#0e100f", "#151816", "#1c201d", "#272c28"
 TEXT, MUTED, DIM = "#e8e5d8", "#a3a89b", "#7c8277"
 ACCENT = "#E8B547"
 YELLOW, BLUE, GREEN, RED, GREY = "#E8C547", "#6fb3ff", "#4fd17c", "#e05a4f", "#6b6f66"
 STATUS_COLOR = {qc.ACTIVE: YELLOW, qc.AVAILABLE: BLUE, qc.DONE: GREEN, qc.FAILED: RED, qc.LOCKED: GREY}
 MODE_LABEL = {"regular": "PvP", "seasonal": "PvP seasonal", "pve": "PvE"}
-MODE_SHORT = {"regular": "PvP", "seasonal": "Seasonal", "pve": "PvE"}   # boutons de la barre latérale
+MODE_SHORT = {"regular": "PvP", "seasonal": "Seasonal", "pve": "PvE"}   # sidebar buttons
 MODES = list(MODE_LABEL)
-# tarkov.dev ne publie pas de liste à part pour le PvP saisonnier : mêmes quêtes que le PvP,
-# mais une progression séparée (logs, corrections et raid propres au mode).
+# tarkov.dev has no separate list for seasonal PvP: same quests as PvP,
+# but separate progress (logs, corrections and raid specific to the mode).
 QUEST_DATA_MODE = {"seasonal": "regular"}
 ANY_MAP, MULTI_MAP, RAID_GROUP = "__any__", "__multi__", "__raid__"
 
-# Polices livrées avec Windows 10/11 (repli automatique sinon)
+# Fonts shipped with Windows 10/11 (automatic fallback otherwise)
 UI_FONT = "Segoe UI"
-HEAD_FONT = "Segoe UI"   # titres : même police, en semi-gras
+HEAD_FONT = "Segoe UI"   # headings: same font, semi-bold
 MONO_FONT = "Cascadia Mono"
 
 STYLE = f"""
@@ -139,7 +139,7 @@ QToolTip {{ background:{PANEL2}; color:{TEXT}; border:1px solid {LINE}; }}
 
 
 def load_config() -> dict:
-    cfg = {"name": "", "level": 1, "faction": "", "mode": "regular", "lang": "en",
+    cfg = {"name": "", "level": 1, "faction": "", "mode": "regular",
            "manual": {m: {} for m in MODES}, "since": 0, "logs_dir": "", "friends": [],
            "view": 0, "kappa": False, "common_available": True, "group_by": 0, "filters": {},
            "raid": {m: [] for m in MODES}, "raid_only": False}
@@ -163,9 +163,9 @@ def esc(s) -> str:
     return _html.escape(str(s or ""))
 
 
-# --- Maps d'une quête -------------------------------------------------------------
+# --- A quest's maps -------------------------------------------------------------
 def task_maps(t: qc.Task) -> list[dict]:
-    """Map principale + maps des objectifs, sans doublons ({en, fr})."""
+    """Main map + objective maps, without duplicates ({en, fr})."""
     out, seen = [], set()
     cand = ([t.map] if t.map else []) + [m for o in t.objectives for m in (o.get("maps") or [])]
     for m in cand:
@@ -177,7 +177,7 @@ def task_maps(t: qc.Task) -> list[dict]:
 
 
 def map_group(t: qc.Task) -> str:
-    """Clé de regroupement par map : la map principale, sinon l'unique map des objectifs."""
+    """Group-by-map key: the main map, otherwise the objectives' only map."""
     if t.map and t.map.get("en"):
         return t.map["en"]
     ms = task_maps(t)
@@ -194,25 +194,25 @@ class Downloader(QThread):
 
 
 class GuideSignals(QObject):
-    """Ponts entre les threads de téléchargement et l'interface."""
-    page = Signal(str, object)          # quête, guide partiel (texte + images pas encore là)
-    image = Signal(str, int, str)       # quête, n° d'image, chemin du fichier
-    done = Signal(str, object, str)     # quête, guide complet (ou None), erreur
-    prefetched = Signal(str)            # quête téléchargée en arrière-plan
+    """Bridges between the download threads and the UI."""
+    page = Signal(str, object)          # quest, partial guide (text + images not there yet)
+    image = Signal(str, int, str)       # quest, image number, file path
+    done = Signal(str, object, str)     # quest, full guide (or None), error
+    prefetched = Signal(str)            # quest downloaded in the background
 
 
 class GuideLoader:
-    """Téléchargement des guides du wiki.
-    - fetch() : la quête cliquée, tout de suite et progressivement (texte, puis chaque image).
-    - prefetch() : file d'attente en arrière-plan (quêtes actives puis disponibles), 3 quêtes à la fois,
-      pour que les guides soient déjà sur le disque quand tu cliques.
-    Threads « daemon » : fermer l'application en plein téléchargement ne pose pas de problème."""
+    """Downloads the wiki guides.
+    - fetch(): the clicked quest, right away and progressively (text, then each image).
+    - prefetch(): background queue (active then available quests), 3 quests at a time,
+      so the guides are already on disk when you click.
+    Daemon threads: closing the app mid-download is fine."""
 
     PREFETCH_WORKERS = 3
 
     def __init__(self):
         self.sig = GuideSignals()
-        self.busy: set[str] = set()      # quêtes en cours de téléchargement
+        self.busy: set[str] = set()      # quests being downloaded
         self._queue: list[tuple[str, str]] = []
         self._queued: set[str] = set()
         self._lock = threading.Lock()
@@ -249,7 +249,7 @@ class GuideLoader:
         self._wake.set()
 
     def _prefetch_loop(self):
-        time.sleep(3)                    # laisse l'application démarrer tranquillement
+        time.sleep(3)                    # let the app start up quietly
         fails = 0
         while True:
             self._wake.wait()
@@ -266,25 +266,25 @@ class GuideLoader:
                     wiki_guides.fetch_guide(qid, wiki)
                     self.sig.prefetched.emit(qid)
                     fails = 0
-                    time.sleep(0.2)      # on reste poli avec le wiki
+                    time.sleep(0.2)      # stay polite with the wiki
             except Exception:  # noqa: BLE001
                 fails += 1
             finally:
                 with self._lock:
                     self.busy.discard(qid)
-            if fails >= 3:               # pas de réseau ? on réessaie plus tard
+            if fails >= 3:               # no network? try again later
                 time.sleep(120)
                 fails = 0
 
 
 class DetailBrowser(QTextBrowser):
-    """Panneau de détail d'une quête. Dessine les images du guide (liens « guideimg:quête/n/largeur »)
-    à la largeur du panneau, et les redessine quand le panneau change de taille."""
+    """Quest detail panel. Draws the guide images ("guideimg:quest/n/width" links)
+    at the panel's width, and redraws them when the panel is resized."""
 
     def __init__(self):
         super().__init__()
         self.qid = None
-        self.paths: list[str] = []     # images du guide affiché (index = n° dans le guide)
+        self.paths: list[str] = []     # images of the displayed guide (index = number in the guide)
         self.img_w = 0
         self.on_link = None            # fn(browser, QUrl)
         self.on_rewidth = None         # fn(browser)
@@ -308,7 +308,7 @@ class DetailBrowser(QTextBrowser):
             self.on_rewidth(self)
 
     def _placeholder(self, w: int, h: int) -> QImage:
-        """Cadre « Loading picture… » à la taille de l'image, en attendant qu'elle arrive."""
+        """Placeholder frame saying "Loading picture…", at the image's size, until it arrives."""
         dpr = self.devicePixelRatioF()
         img = QImage(int(w * dpr), int(h * dpr), QImage.Format_ARGB32_Premultiplied)
         img.setDevicePixelRatio(dpr)
@@ -333,7 +333,7 @@ class DetailBrowser(QTextBrowser):
                 if ready != "1":
                     img = self._placeholder(int(w), int(h))
                 else:
-                    # Décodage directement à la taille affichée (bien plus rapide que pleine taille + réduction)
+                    # Decode straight at the displayed size (much faster than full size + downscale)
                     dpr = self.devicePixelRatioF()
                     tw = int(int(w) * dpr)
                     reader = QImageReader(self.paths[int(n)])
@@ -354,11 +354,11 @@ class DetailBrowser(QTextBrowser):
 
 
 class ZoomView(QGraphicsView):
-    """Vue d'image : molette = zoom, glisser = déplacer, double-clic = ajuster."""
+    """Image view: wheel = zoom, drag = pan, double-click = fit."""
 
     def __init__(self):
         super().__init__()
-        self.setScene(QGraphicsScene(self))   # parent = la vue, sinon Python détruit la scène
+        self.setScene(QGraphicsScene(self))   # parent = the view, otherwise Python destroys the scene
         self.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
         self.setDragMode(QGraphicsView.ScrollHandDrag)
         self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
@@ -383,8 +383,8 @@ class ZoomView(QGraphicsView):
 
 
 class ImageViewer(QDialog):
-    """Fenêtre d'images du guide. Reste ouverte à côté du jeu si tu veux (non bloquante).
-    ←/→ : image précédente/suivante · molette : zoom · double-clic : ajuster · Échap : fermer."""
+    """Guide image window. Can stay open next to the game if you want (non-modal).
+    ←/→: previous/next image · wheel: zoom · double-click: fit · Esc: close."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -445,7 +445,7 @@ class ImageViewer(QDialog):
         QTimer.singleShot(0, self.view.fit)
 
 
-# --- Petits composants -------------------------------------------------------------
+# --- Small widgets -------------------------------------------------------------
 def caps(text: str, obj: str = "caption", spacing: float = 1.5) -> QLabel:
     lb = QLabel(text.upper())
     lb.setObjectName(obj)
@@ -479,7 +479,7 @@ def card() -> tuple[QFrame, QVBoxLayout]:
 
 
 class FlowLayout(QLayout):
-    """Disposition qui passe à la ligne (pour les puces de filtre)."""
+    """Layout that wraps onto new lines (for the filter chips)."""
 
     def __init__(self, parent=None, spacing=6):
         super().__init__(parent)
@@ -536,7 +536,7 @@ class FlowLayout(QLayout):
 
 
 class Segmented(QWidget):
-    """Boutons collés, un seul choisi (ex. PvP | PvE)."""
+    """Joined buttons, only one selected (e.g. PvP | PvE)."""
     changed = Signal(int)
 
     def __init__(self, items: list[str], index: int = 0):
@@ -568,7 +568,7 @@ class Segmented(QWidget):
 
 
 class ChipBar(QWidget):
-    """Rangée de puces cliquables : « All » + une puce par trader / map, avec le nombre de quêtes."""
+    """Row of clickable chips: "All" + one chip per trader / map, with the number of quests."""
     changed = Signal()
 
     def __init__(self, title: str):
@@ -623,12 +623,12 @@ class ChipBar(QWidget):
 
     def _clicked(self, i: int):
         k = self._keys[i] if i < len(self._keys) else ""
-        self.value = "" if k == self.value else k   # recliquer une puce = revenir à « All »
+        self.value = "" if k == self.value else k   # clicking a chip again = back to "All"
         self.changed.emit()
 
 
 class FilterBar(QWidget):
-    """Recherche + vue + Kappa + regroupement + puces Trader / Map. Mémorise ses réglages."""
+    """Search + view + Kappa + grouping + Trader / Map chips. Remembers its settings."""
     changed = Signal()
 
     def __init__(self, cfg: dict, key: str, view_items=None, extra: str = ""):
@@ -695,7 +695,7 @@ class FilterBar(QWidget):
         self.changed.emit()
 
     def apply(self, pairs: list, lang: str) -> list:
-        """Filtre [(quête, x)] et met à jour les puces (comptes selon les autres filtres)."""
+        """Filters [(quest, x)] and updates the chips (counts based on the other filters)."""
         q = self.search.text().strip().lower()
         base = []
         for t, p in pairs:
@@ -739,15 +739,15 @@ class FilterBar(QWidget):
         return [(t, p) for t, p, ms in base if ok_tr(t) and ok_mp(ms)]
 
 
-# --- Fenêtre principale ---------------------------------------------------------------
+# --- Main window ---------------------------------------------------------------
 class Main(QWidget):
     PAGES = ["My quests", "Shared", "Squad", "Settings"]
 
     def __init__(self, parent=None, offer_download: bool = True):
-        # parent=None : fenêtre autonome. Sinon : onglet « Quêtes » de Tarkov Companion.
+        # parent=None: standalone window. Otherwise: the Quests tab of Tarkov Companion.
         super().__init__(parent)
         self.embedded = parent is not None
-        self.on_go = None   # appelé quand une page est demandée (Tarkov Companion affiche alors l'onglet)
+        self.on_go = None   # called when a page is requested (Tarkov Companion then shows the tab)
         self.setObjectName("root")
         self.setWindowTitle("Shared Quests")
         self.setStyleSheet(STYLE)
@@ -766,9 +766,9 @@ class Main(QWidget):
         self.friends: list[tuple[dict, qc.Shared]] = []
         self._loading = True
         self._sig = None
-        self.guides: dict[str, dict] = {}          # guides du wiki déjà chargés (id de quête -> guide)
+        self.guides: dict[str, dict] = {}          # wiki guides already loaded (quest id -> guide)
         self.guide_errors: dict[str, str] = {}
-        self.partial_guides: dict[str, dict] = {}   # guides en cours de téléchargement (affichés au fur et à mesure)
+        self.partial_guides: dict[str, dict] = {}   # guides being downloaded (shown as they arrive)
         self.loader = GuideLoader()
         self.loader.sig.page.connect(self._guide_page)
         self.loader.sig.image.connect(self._guide_image)
@@ -783,7 +783,7 @@ class Main(QWidget):
         self._rerender_timer.timeout.connect(self._do_rerender)
         self._viewer = None
 
-        # Premier lancement : choisir le mode (PvP / saisonnier / PvE) le plus présent dans les logs
+        # First launch: pick the mode (PvP / seasonal / PvE) most present in the logs
         if first_run:
             ev = self.scanner.scan(self.logs_dirs())
             modes = Counter(e.mode for e in ev if e.mode in MODES)
@@ -821,7 +821,7 @@ class Main(QWidget):
         if offer_download and not self.tasks_by_mode:
             QTimer.singleShot(300, self.offer_download)
 
-    # ------------------------------------------------------------ barre latérale
+    # ------------------------------------------------------------ sidebar
     def _sidebar(self):
         sb = QFrame()
         sb.setObjectName("sidebar")
@@ -850,7 +850,7 @@ class Main(QWidget):
                                   if self.cfg["mode"] in MODES else 0)
         for m, b in zip(MODES, self.mode_seg.group.buttons()):
             b.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-            b.setStyleSheet("padding:6px 4px;")   # 3 boutons dans la largeur de la barre
+            b.setStyleSheet("padding:6px 4px;")   # 3 buttons across the sidebar width
             b.setToolTip(MODE_LABEL[m])
         self.mode_seg.changed.connect(self._mode_changed)
         box.addWidget(self.mode_seg)
@@ -871,7 +871,7 @@ class Main(QWidget):
         self.nav.idClicked.connect(self.go)
         v.addStretch(1)
 
-        # Nombre de quêtes actives
+        # Number of active quests
         stats = QVBoxLayout()
         stats.setContentsMargins(20, 0, 20, 0)
         stats.setSpacing(0)
@@ -936,7 +936,7 @@ class Main(QWidget):
         return tr
 
     def _cols(self, tr: QTreeWidget, map_col: int):
-        """Colonne Quête large, colonne Map/Trader élastique (texte coupé « … »), le reste ajusté."""
+        """Wide Quest column, stretchy Map/Trader column (text elided "…"), the rest fitted to content."""
         hd = tr.header()
         for i in range(tr.columnCount()):
             hd.setSectionResizeMode(i, QHeaderView.Stretch if i in (0, map_col) else QHeaderView.ResizeToContents)
@@ -957,7 +957,7 @@ class Main(QWidget):
         sp.addWidget(b)
         sp.setStretchFactor(0, 1)
         sp.setStretchFactor(1, 1)
-        sp.setSizes([600, 540])   # panneau de droite assez large pour les images du guide
+        sp.setSizes([600, 540])   # right panel wide enough for the guide images
         return sp
 
     def _page_mine(self):
@@ -974,7 +974,7 @@ class Main(QWidget):
         self.raid_clear.clicked.connect(self.clear_raid)
         head.addWidget(self.raid_clear, 0, Qt.AlignBottom)
         self.mine_fb = FilterBar(self.cfg, "mine", ["Active + ready", "Active", "All"])
-        if not self.cfg["filters"].get("mine"):   # reprend les réglages de la v0.1
+        if not self.cfg["filters"].get("mine"):   # carry over the v0.1 settings
             self.mine_fb.view.setIndex(int(self.cfg.get("view", 0)))
             self.mine_fb.kappa.setChecked(bool(self.cfg.get("kappa")))
         self.mine_fb.changed.connect(self._filters_changed)
@@ -1147,16 +1147,9 @@ class Main(QWidget):
         self.dl_btn.setObjectName("primary")
         self.dl_btn.clicked.connect(self.download_quests)
         g.addWidget(self.dl_btn, 0, 2)
-        g.addWidget(label("Quest language"), 1, 0)
-        self.lang_cb = QComboBox()
-        self.lang_cb.addItem("English", "en")
-        self.lang_cb.addItem("Français", "fr")
-        self.lang_cb.setCurrentIndex(max(0, self.lang_cb.findData(self.cfg.get("lang", "en"))))
-        self.lang_cb.currentIndexChanged.connect(self._lang_changed)
-        g.addWidget(self.lang_cb, 1, 1, Qt.AlignLeft)
         b = QPushButton("Clear all my manual corrections")
         b.clicked.connect(self.clear_manual)
-        g.addWidget(b, 2, 1, Qt.AlignLeft)
+        g.addWidget(b, 1, 1, Qt.AlignLeft)
         g.setColumnStretch(1, 1)
         g.setColumnMinimumWidth(0, 250)
         cv.addLayout(g)
@@ -1183,14 +1176,14 @@ class Main(QWidget):
                           "hint"), 0, Qt.AlignRight)
         return w
 
-    # ------------------------------------------------------------- données
+    # ------------------------------------------------------------- data
     @property
     def mode(self) -> str:
         return MODES[self.mode_seg.index()]
 
     @property
     def lang(self) -> str:
-        return self.lang_cb.currentData() or "en"
+        return "en"
 
     @property
     def tasks(self) -> dict[str, qc.Task]:
@@ -1203,11 +1196,11 @@ class Main(QWidget):
 
     @property
     def raid(self) -> list:
-        """Quêtes cochées pour le raid en cours (par mode de jeu, dans l'ordre où elles ont été cochées)."""
+        """Quests ticked for the current raid (per game mode, in the order they were ticked)."""
         return self.cfg["raid"].setdefault(self.mode, [])
 
     def faction(self) -> str:
-        """USEC / BEAR déduit des quêtes de faction vues dans les logs (sinon l'ancien réglage, sinon aucune)."""
+        """USEC / BEAR inferred from faction quests seen in the logs (otherwise the old setting, otherwise none)."""
         for qid in self.log_status:
             t = self.tasks.get(qid)
             if t and (t.faction or "").upper() in ("USEC", "BEAR"):
@@ -1263,12 +1256,12 @@ class Main(QWidget):
         since = self.cfg.get("since") or 0
         self.log_status = qc.latest_from_events(self.events, self.mode, since)
         fac = self.faction()
-        # Plus de niveau à saisir : une quête est « prête » dès que ses prérequis sont faits.
+        # No level to enter anymore: a quest is "ready" as soon as its prerequisites are done.
         self.status = qc.compute_statuses(self.tasks, self.log_status, self.manual, level=99, faction=fac)
         self.my_code = qc.encode_code(self.cfg.get("name") or "Me", 0, fac,
                                       self.mode, self.status) if self.tasks else ""
         self.code_box.setPlainText(self.my_code or "(download the quest list in Settings first)")
-        if self.tasks:   # une quête terminée (ou échouée) quitte toute seule la liste du raid
+        if self.tasks:   # a completed (or failed) quest leaves the raid list on its own
             keep = [q for q in self.raid if q in self.tasks and self.status.get(q) not in (qc.DONE, qc.FAILED)]
             if keep != self.raid:
                 self.raid[:] = keep
@@ -1329,7 +1322,7 @@ class Main(QWidget):
         labels: dict[str, str] = {}
         for t, p in pairs:
             if by_map and picked and picked != ANY_MAP and picked in {m["en"] for m in task_maps(t)}:
-                key = picked          # map choisie : toutes ses quêtes dans un seul groupe
+                key = picked          # map picked: all its quests in a single group
             else:
                 key = map_group(t) if by_map else t.trader
             labels.setdefault(key, self._group_label(key, t, by_map, lang))
@@ -1354,7 +1347,7 @@ class Main(QWidget):
         self._status_item(it, 1, st, t.id in self.manual)
         it.setForeground(2, QBrush(QColor(MUTED)))
         it.setForeground(3, QBrush(QColor(MUTED)))
-        if on:   # quête du raid : nom en jaune et en gras partout où elle apparaît
+        if on:   # raid quest: name in yellow and bold wherever it appears
             f = it.font(0)
             f.setWeight(QFont.DemiBold)
             it.setFont(0, f)
@@ -1398,7 +1391,7 @@ class Main(QWidget):
                 if key == cur_g:
                     sel = it
 
-        # « Ce raid » : toujours en haut, quels que soient les filtres
+        # "This raid": always at the top, whatever the filters
         n = len(raid_ids)
         g = self._group_item(tree, RAID_GROUP, "★  This raid",
                              f"{n} quest{'' if n == 1 else 's'}" if n else "tick quests below to plan your raid",
@@ -1421,14 +1414,14 @@ class Main(QWidget):
         elif n == 0 and not rows:
             self.mine_detail.setHtml(self._empty("Nothing here", "No quests match these filters."))
 
-    # ------------------------------------------------------- Ce raid
+    # ------------------------------------------------------- This raid
     def _mine_item_changed(self, it: QTreeWidgetItem, col: int):
         qid = it.data(0, Qt.UserRole)
         if self._filling or col != 0 or not qid:
             return
         on = it.checkState(0) == Qt.Checked
         if on != (qid in self.raid):
-            # reconstruit la liste après le signal (l'élément coché est supprimé par fill_mine)
+            # rebuild the list after the signal (the ticked item is deleted by fill_mine)
             QTimer.singleShot(0, lambda: self.set_raid(qid, on))
 
     def set_raid(self, qid: str, on: bool):
@@ -1564,14 +1557,14 @@ class Main(QWidget):
             h.append(f"<p style='margin-top:16px'><a style='color:{ACCENT};text-decoration:none' "
                      f"href='{esc(t.wiki)}'>Open on the wiki ↗</a></p>")
         h.append("</div>")
-        same = browser.qid == qid          # même quête redessinée : on garde la position de défilement
+        same = browser.qid == qid          # same quest redrawn: keep the scroll position
         pos = browser.verticalScrollBar().value()
         browser.qid = qid
         browser.setHtml("".join(h))
         if same:
             QTimer.singleShot(0, lambda: browser.verticalScrollBar().setValue(pos))
 
-    # ------------------------------------------------------ Guide du wiki
+    # ------------------------------------------------------ Wiki guide
     def get_guide(self, qid: str):
         g = self.guides.get(qid)
         if g is None:
@@ -1617,7 +1610,7 @@ class Main(QWidget):
                 path = browser.paths[val]
                 ready = bool(path) and self._file_exists(path)
                 if not ready and (im.get("error") or qid not in self.partial_guides):
-                    continue                                   # image introuvable : on la saute
+                    continue                                   # image not found: skip it
                 hh = max(40, int(w * self._img_ratio(im, path if ready else "")))
                 img = f"<img src='guideimg:{qid}/{val}/{w}/{hh}/{int(ready)}' width='{w}' height='{hh}'>"
                 if ready:
@@ -1641,7 +1634,7 @@ class Main(QWidget):
         return ok
 
     def _img_ratio(self, im: dict, path: str) -> float:
-        """Hauteur / largeur : donnée par le wiki, sinon lue une fois dans le fichier (lent : ~5 ms)."""
+        """Height / width: given by the wiki, otherwise read once from the file (slow: ~5 ms)."""
         if im.get("ratio"):
             return float(im["ratio"])
         if path and path not in self._ratios:
@@ -1650,7 +1643,7 @@ class Main(QWidget):
         return self._ratios.get(path, 0.5625)
 
     def _queue_prefetch(self):
-        """Télécharge en arrière-plan les guides des quêtes actives, puis disponibles."""
+        """Downloads the guides of active, then available quests in the background."""
         order = {qc.ACTIVE: 0, qc.AVAILABLE: 1}
         todo = []
         for qid, st in self.status.items():
@@ -1691,7 +1684,7 @@ class Main(QWidget):
         self._schedule_rerender(qid)
 
     def _guide_prefetched(self, qid: str):
-        self.guides.pop(qid, None)        # relu depuis le disque au prochain affichage
+        self.guides.pop(qid, None)        # re-read from disk on next display
         self._schedule_rerender(qid)
 
     def _detail_link(self, browser: DetailBrowser, url: QUrl):
@@ -1896,12 +1889,6 @@ class Main(QWidget):
         self.load_quests()
         self.recompute()
 
-    def _lang_changed(self):
-        self.cfg["lang"] = self.lang
-        self.save_config()
-        self.fill_mine()
-        self.fill_common()
-
     def _since_changed(self):
         self.since_de.setEnabled(self.since_cb.isChecked())
         if self.since_cb.isChecked():
@@ -1961,7 +1948,7 @@ def main():
     app.setFont(f)
     w = Main()
     w.show()
-    if os.environ.get("TQ_SCREENSHOT"):   # captures d'écran pour les tests
+    if os.environ.get("TQ_SCREENSHOT"):   # screenshots for tests
         def snap():
             w.go(int(os.environ.get("TQ_TAB", "0")))
             if os.environ.get("TQ_MAP"):

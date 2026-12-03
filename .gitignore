@@ -12,6 +12,7 @@ tarkov-quetes.zip
 
 # Downloaded data (re-downloadable)
 maps_cache/
+**/quests/data/
 **/quetes/data/
 
 # Personal settings (paths, friends' codes, window position)

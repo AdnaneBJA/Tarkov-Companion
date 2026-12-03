@@ -1,7 +1,7 @@
-"""Logique pure (sans Qt) : lecture des noms de screenshots, projection des
-coordonnées du jeu vers la carte, détection de la map et de l'étage.
+"""Pure logic (no Qt): reading screenshot names, projecting game coordinates
+onto the map, detecting the map and the floor.
 
-Toutes les fonctions ici sont testables sans interface graphique.
+Everything here can be tested without a GUI.
 """
 from __future__ import annotations
 
@@ -13,12 +13,12 @@ from dataclasses import dataclass, field
 from typing import Iterable, Optional
 
 # ---------------------------------------------------------------------------
-# 1. Nom de fichier des screenshots
+# 1. Screenshot file names
 # ---------------------------------------------------------------------------
-# Tarkov nomme ses screenshots ainsi (exemple) :
+# Tarkov names its screenshots like this (example):
 #   2024-01-02[13-37]_-118.46, 1.03, 132.39_0.00, -0.47, 0.00, 0.88_19.81 (0).png
-#   date[heure]_x, y, z_qx, qy, qz, qw_... (n).png
-# x/z = position horizontale, y = hauteur, (qx,qy,qz,qw) = quaternion Unity.
+#   date[time]_x, y, z_qx, qy, qz, qw_... (n).png
+# x/z = horizontal position, y = height, (qx,qy,qz,qw) = Unity quaternion.
 _NUM = r"(-?\d+(?:\.\d+)?)"
 _POS_RE = re.compile(
     _NUM + r",\s*" + _NUM + r",\s*" + _NUM
@@ -30,7 +30,7 @@ _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}\[\d{2}-\d{2}\]")
 @dataclass
 class Position:
     x: float
-    y: float  # hauteur
+    y: float  # height
     z: float
     qx: float = 0.0
     qy: float = 0.0
@@ -39,7 +39,7 @@ class Position:
     filename: str = ""
 
     def forward_xz(self) -> tuple[float, float]:
-        """Direction du regard projetée au sol (vecteur avant Unity = q * (0,0,1))."""
+        """Look direction projected onto the ground (Unity forward vector = q * (0,0,1))."""
         qx, qy, qz, qw = self.qx, self.qy, self.qz, self.qw
         fx = 2.0 * (qx * qz + qw * qy)
         fz = 1.0 - 2.0 * (qx * qx + qy * qy)
@@ -50,7 +50,7 @@ class Position:
 
 
 def parse_screenshot_name(filename: str) -> Optional[Position]:
-    """Retourne la Position contenue dans le nom d'un screenshot Tarkov, ou None."""
+    """The Position contained in a Tarkov screenshot name, or None."""
     name = os.path.basename(filename)
     if not name.lower().endswith((".png", ".jpg", ".jpeg", ".bmp")):
         return None
@@ -64,16 +64,16 @@ def parse_screenshot_name(filename: str) -> Optional[Position]:
 
 
 # ---------------------------------------------------------------------------
-# 2. Projection (même convention que les données ouvertes de tarkov.dev,
-#    fichier maps.json sous licence MIT : transform + coordinateRotation)
+# 2. Projection (same convention as tarkov.dev's open data,
+#    maps.json under the MIT licence: transform + coordinateRotation)
 # ---------------------------------------------------------------------------
 @dataclass
 class Projection:
     transform: tuple[float, float, float, float] = (1.0, 0.0, 1.0, 0.0)
-    rotation: float = 0.0  # degrés
+    rotation: float = 0.0  # degrees
 
     def project(self, x: float, z: float) -> tuple[float, float]:
-        """Coordonnées du jeu (x, z) -> coordonnées 'carte' (px au zoom 0, y vers le bas)."""
+        """Game coordinates (x, z) -> 'map' coordinates (px at zoom 0, y pointing down)."""
         a = math.radians(self.rotation or 0.0)
         c, s = math.cos(a), math.sin(a)
         rx = x * c - z * s
@@ -82,7 +82,7 @@ class Projection:
         return (sx * rx + mx, -sy * ry + my)
 
     def unproject(self, X: float, Y: float) -> tuple[float, float]:
-        """Inverse de project : coordonnées carte -> (x, z) du jeu."""
+        """Inverse of project: map coordinates -> game (x, z)."""
         sx, mx, sy, my = self.transform
         rx = (X - mx) / sx
         ry = -(Y - my) / sy
@@ -91,7 +91,7 @@ class Projection:
         return (rx * c - ry * s, rx * s + ry * c)
 
     def box(self, bounds) -> tuple[float, float, float, float]:
-        """Rectangle (x0, y0, x1, y1) couvert par des bornes du jeu [[x,z],[x,z]]."""
+        """Rectangle (x0, y0, x1, y1) covered by game bounds [[x,z],[x,z]]."""
         (ax, az), (bx, bz) = bounds[0][:2], bounds[1][:2]
         pts = [self.project(px, pz) for px in (ax, bx) for pz in (az, bz)]
         xs = [p[0] for p in pts]
@@ -99,7 +99,7 @@ class Projection:
         return (min(xs), min(ys), max(xs), max(ys))
 
     def heading_deg(self, pos: Position) -> float:
-        """Angle à l'écran (0 = haut, sens horaire) de la direction du regard."""
+        """On-screen angle (0 = up, clockwise) of the look direction."""
         fx, fz = pos.forward_xz()
         x0, y0 = self.project(pos.x, pos.z)
         x1, y1 = self.project(pos.x + fx, pos.z + fz)
@@ -107,10 +107,10 @@ class Projection:
 
 
 # ---------------------------------------------------------------------------
-# 3. Détection de la map
+# 3. Map detection
 # ---------------------------------------------------------------------------
-# Identifiants internes de Tarkov (vus dans application.log : "Location: bigmap")
-# vers les clés de maps.json.
+# Tarkov's internal map ids (seen in application.log: "Location: bigmap")
+# to the keys of maps.json.
 NAMEID_TO_KEY = {
     "bigmap": "customs",
     "factory4_day": "factory",
@@ -138,14 +138,14 @@ def map_key_from_name_id(name_id: str, known_keys: Iterable[str] = ()) -> Option
     if nid in NAMEID_TO_KEY:
         return NAMEID_TO_KEY[nid]
     known = list(known_keys)
-    for k in known:  # correspondance approximative pour les nouvelles maps
+    for k in known:  # loose match for new maps
         if nid.replace("_", "") in k.replace("-", "") or k.replace("-", "") in nid.replace("_", ""):
             return k
     return None
 
 
 def map_from_log_text(text: str, known_keys: Iterable[str] = ()) -> Optional[str]:
-    """Dernière map chargée trouvée dans un extrait de application.log."""
+    """Last loaded map found in a chunk of application.log."""
     found = None
     known = list(known_keys)
     for line in text.splitlines():
@@ -159,7 +159,7 @@ def map_from_log_text(text: str, known_keys: Iterable[str] = ()) -> Optional[str
 
 
 def find_logs_dirs(extra: Iterable[str] = ()) -> list[str]:
-    """Emplacements possibles du dossier Logs de Tarkov (Windows)."""
+    """Possible locations of Tarkov's Logs folder (Windows)."""
     cands = [p for p in extra if p]
     try:
         import winreg  # type: ignore
@@ -187,7 +187,7 @@ def find_logs_dirs(extra: Iterable[str] = ()) -> list[str]:
 
 
 def latest_log_folder(logs_dirs: Iterable[str]) -> Optional[str]:
-    """Dossier log_* le plus récent (une session de jeu = un dossier)."""
+    """Most recent log_* folder (one game session = one folder)."""
     best, best_t = None, -1.0
     for d in logs_dirs:
         try:
@@ -219,9 +219,9 @@ GAME_STOPPING = "EFT.NetworkGame`1:GameStopping()"
 
 
 class RaidState:
-    """État du raid déduit des logs du jeu."""
+    """Raid state, deduced from the game logs."""
     IDLE, LOADING, MATCHING, STARTING, ACTIVE, ENDED = (
-        "aucun", "chargement de la map", "recherche de partie", "démarrage", "en cours", "terminé")
+        "none", "loading map", "matchmaking", "starting", "in progress", "ended")
 
     def __init__(self):
         self.state = self.IDLE
@@ -229,7 +229,7 @@ class RaidState:
         self.raid_id: Optional[str] = None
         self.started_at: Optional[float] = None  # epoch
         self.ended_at: Optional[float] = None
-        self.raid_counter = 0  # +1 à chaque nouveau raid (sert à remettre la trace à zéro)
+        self.raid_counter = 0  # +1 for each new raid (used to reset the trail)
 
     def elapsed(self, now: Optional[float] = None) -> Optional[float]:
         if self.started_at is None:
@@ -281,8 +281,8 @@ class RaidState:
 
 
 class LogWatcher:
-    """Suit les logs du jeu (application, notifications, output) du dernier
-    dossier log_* : map chargée et état du raid."""
+    """Follows the game logs (application, notifications, output) of the latest
+    log_* folder: loaded map and raid state."""
 
     KINDS = ("application", "notifications", "output")
 
@@ -327,7 +327,7 @@ class LogWatcher:
 
 
 # ---------------------------------------------------------------------------
-# 4. Données des maps (issues de maps_index.json, produit par setup_maps.py)
+# 4. Map data (from maps_index.json, made by setup_maps.py)
 # ---------------------------------------------------------------------------
 def _in_rect(x: float, z: float, rect) -> bool:
     (ax, az), (bx, bz) = rect[0][:2], rect[1][:2]
@@ -362,7 +362,7 @@ class MapInfo:
                 and min(az, bz) - margin <= z <= max(az, bz) + margin)
 
     def layer_for(self, pos: Position) -> Optional[dict]:
-        """Étage à afficher selon la hauteur (même logique d'« extents » que tarkov.dev)."""
+        """Floor to show for this height (same "extents" logic as tarkov.dev)."""
         for layer in self.layers:
             for ext in layer.get("extents", []) or []:
                 lo, hi = ext["height"]
@@ -376,7 +376,7 @@ class MapInfo:
 
 def guess_map_by_bounds(maps: Iterable[MapInfo], pos: Position,
                         current: Optional[str] = None) -> Optional[str]:
-    """Repli : la seule map dont les bornes contiennent la position (ou la map courante)."""
+    """Fallback: the only map whose bounds contain the position (or the current map)."""
     hits = [m.key for m in maps if m.contains(pos.x, pos.z)]
     if current and current in hits:
         return current

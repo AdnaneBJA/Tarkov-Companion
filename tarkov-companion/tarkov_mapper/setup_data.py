@@ -1,10 +1,10 @@
-"""Télécharge UNE FOIS les extractions et les transits depuis l'API publique et open
-source de tarkov.dev, et les enregistre dans maps_cache/markers.json.
+"""Downloads extracts and transits ONCE from tarkov.dev's public, open-source API
+and saves them to maps_cache/markers.json.
 
-Aucune donnée n'est envoyée : ce sont de simples requêtes de lecture.
-Pendant le jeu, l'application lit seulement le fichier local.
+Nothing about you is sent: these are plain read requests.
+While you play, the app only reads the local file.
 
-Usage :  python setup_data.py
+Usage:  python setup_data.py
 """
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ import sys
 import urllib.error
 import urllib.request
 
-# Dossier de l'appli (à côté du .exe une fois compilé)
+# App folder (next to the .exe once built)
 HERE = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.path.dirname(os.path.abspath(__file__))
 CACHE = os.environ.get("TM_CACHE", os.path.join(HERE, "maps_cache"))
 API = os.environ.get("TM_API", "https://api.tarkov.dev/graphql")
@@ -22,15 +22,15 @@ UA = {"User-Agent": "tarkov-mapper-local/1.0", "Content-Type": "application/json
 
 POS = "position { x y z }"
 
-# Une requête par catégorie : si un champ change dans l'API, seule cette
-# catégorie échoue. (D'autres catégories existent dans l'API : spawns,
-# conteneurs, quêtes... faciles à ajouter plus tard.)
+# One request per category: if a field changes in the API, only that category
+# fails. (The API has other categories too: spawns, containers, quests...
+# easy to add later.)
 MAP_QUERIES = {
     "extracts": f"extracts {{ name faction {POS} }}",
     "transits": f"transits {{ description {POS} }}",
 }
 
-# Variantes de maps de l'API -> clé de carte locale
+# API map variants -> local map key
 ALIASES = {"night-factory": "factory", "ground-zero-21": "ground-zero", "ground-zero-tutorial": "ground-zero"}
 
 
@@ -43,7 +43,7 @@ def gql(query: str):
     except (urllib.error.URLError, OSError, ValueError) as e:
         return None, str(e)
     if data.get("errors") and not data.get("data"):
-        return None, data["errors"][0].get("message", "erreur")
+        return None, data["errors"][0].get("message", "error")
     return data.get("data"), None
 
 
@@ -62,7 +62,7 @@ def convert(cat, mapname, rows, out):
     for r in rows or []:
         if cat == "extracts":
             f = (r.get("faction") or "").lower()
-            sub = {"pmc": "PMC", "scav": "Scav", "shared": "Partagée"}.get(f, f or "?")
+            sub = {"pmc": "PMC", "scav": "Scav", "shared": "Shared"}.get(f, f or "?")
             add(out, mapname, "extracts", r.get("name"), r.get("position"), sub)
         elif cat == "transits":
             add(out, mapname, "transits", r.get("description"), r.get("position"))
@@ -71,11 +71,11 @@ def convert(cat, mapname, rows, out):
 def main():
     os.makedirs(CACHE, exist_ok=True)
     out: dict[str, list] = {}
-    print("Téléchargement des points d'intérêt depuis api.tarkov.dev...")
+    print("Downloading points of interest from api.tarkov.dev...")
     for cat, fields in MAP_QUERIES.items():
         data, err = gql(f"{{ maps {{ normalizedName {fields} }} }}")
         if err:
-            print(f"  {cat}: ignoré ({err})")
+            print(f"  {cat}: skipped ({err})")
             continue
         n0 = sum(len(v) for v in out.values())
         for m in data.get("maps") or []:
@@ -83,7 +83,7 @@ def main():
             convert(cat, m["normalizedName"], m.get(field), out)
         print(f"  {cat}: {sum(len(v) for v in out.values()) - n0} points")
 
-    # dédoublonnage (variantes de maps qui partagent les mêmes points)
+    # remove duplicates (map variants share the same points)
     for k, lst in out.items():
         seen, uniq = set(), []
         for m in lst:
@@ -94,11 +94,11 @@ def main():
         out[k] = uniq
 
     if not out:
-        print("Aucune donnée reçue. Les points d'intérêt ne seront pas affichés (la carte fonctionne quand même).")
+        print("No data received. Points of interest won't be shown (the map still works).")
         return
     with open(os.path.join(CACHE, "markers.json"), "w", encoding="utf-8") as fh:
         json.dump(out, fh, ensure_ascii=False)
-    print(f"Terminé : {sum(len(v) for v in out.values())} points pour {len(out)} maps.")
+    print(f"Done: {sum(len(v) for v in out.values())} points for {len(out)} maps.")
 
 
 if __name__ == "__main__":

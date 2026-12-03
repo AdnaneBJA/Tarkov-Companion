@@ -39,7 +39,7 @@ class TestProjection(unittest.TestCase):
         pr = Projection((0.239, 168.65, 0.239, 136.35), 180)
         x0, y0, x1, y1 = pr.box([[698, -307], [-372, 237]])
         self.assertAlmostEqual(x1 - x0, 1070 * 0.239, places=3)
-        # regarder vers +z sur une map tournée de 180° = vers le bas de l'écran
+        # looking toward +z on a map rotated 180° = toward the bottom of the screen
         self.assertAlmostEqual(pr.heading_deg(Position(0, 0, 0)), 180.0, places=3)
 
 

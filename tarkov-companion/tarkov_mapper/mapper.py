@@ -1,9 +1,9 @@
-"""Tarkov Mapper Local : affiche ta position sur la carte à chaque screenshot
-pris dans Escape from Tarkov.
+"""Tarkov Mapper Local: shows your position on the map each time you take a
+screenshot in Escape from Tarkov.
 
-- Aucune connexion réseau à l'exécution (tout est lu en local).
-- Ne lit que : le dossier Screenshots (noms de fichiers) et les logs du jeu
-  (pour savoir quelle map est chargée). Ne touche pas au jeu ni à sa mémoire.
+- No network access while running (everything is read locally).
+- Only reads: the Screenshots folder (file names) and the game logs
+  (to know which map is loaded). Never touches the game or its memory.
 """
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (QApplication, QGraphicsRectItem, QGraphicsSimpleT
                                QLineEdit, QMenu, QPushButton, QSpinBox, QStackedWidget,
                                QSystemTrayIcon, QToolButton, QVBoxLayout, QWidget)
 
-# Dossier de l'appli (à côté du .exe une fois compilé)
+# App folder (next to the .exe once built)
 HERE = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from core import (LogWatcher, MapInfo, Position, find_logs_dirs,  # noqa: E402
@@ -33,7 +33,7 @@ APP_NAME = "Tarkov Mapper Local"
 VERSION = "0.3"
 CACHE = os.environ.get("TM_CACHE", os.path.join(HERE, "maps_cache"))
 CONFIG_PATH = os.environ.get("TM_CONFIG", os.path.join(HERE, "config.json"))
-K = 8.0  # unités de scène par unité de projection
+K = 8.0  # scene units per projection unit
 
 YELLOW = "#E8C547"
 GREEN = "#3ecf6e"
@@ -43,14 +43,14 @@ TRAIL = "#6fb3ff"
 
 DEFAULT_CONFIG = {
     "screenshots_dir": os.path.join(os.path.expanduser("~"), "Documents", "Escape from Tarkov", "Screenshots"),
-    "logs_dir": "",              # vide = détection automatique
+    "logs_dir": "",              # empty = automatic detection
     "opacity": 1.0,
-    "geometry": None,            # [x, y, largeur, hauteur], mémorisé automatiquement
-    "follow": False,             # True = recentrer la carte à chaque screenshot
+    "geometry": None,            # [x, y, width, height], saved automatically
+    "follow": False,             # True = recenter the map on each screenshot
     "show_trail": True,
     "arrow_color": "#FFD400",
     "trail_length": 30,
-    "heading_offset_deg": 0,     # à ajuster si la flèche pointe dans le mauvais sens
+    "heading_offset_deg": 0,     # adjust if the arrow points the wrong way
     "delete_screenshots_after_read": False,
     "always_on_top": False,
     "status_open": True,
@@ -58,7 +58,7 @@ DEFAULT_CONFIG = {
     "show_transits": True,
 }
 
-EXTRACT_COLORS = {"PMC": "#4ade80", "Scav": "#f5b942", "Partagée": "#5fb4ff", "PMC/Scav": "#e8e2cf"}
+EXTRACT_COLORS = {"PMC": "#4ade80", "Scav": "#f5b942", "Shared": "#5fb4ff", "PMC/Scav": "#e8e2cf"}
 TRANSIT_COLOR = "#c084fc"
 
 STYLE = f"""
@@ -144,14 +144,14 @@ if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
 
 
 def _merge_same_extract(lst: list) -> list:
-    """PMC et Scav qui partagent le même extract (même nom, < 20 m) -> un seul point."""
+    """PMC and Scav sharing the same extract (same name, < 20 m) -> a single point."""
     out = []
     for m in lst:
         if m.get("c") == "extracts":
             for o in out:
                 if (o.get("c") == "extracts" and o["n"] == m["n"] and o["s"] != m["s"]
                         and abs(o["p"][0] - m["p"][0]) < 20 and abs(o["p"][2] - m["p"][2]) < 20):
-                    o["s"] = "PMC/Scav" if {o["s"], m["s"]} == {"PMC", "Scav"} else "Partagée"
+                    o["s"] = "PMC/Scav" if {o["s"], m["s"]} == {"PMC", "Scav"} else "Shared"
                     break
             else:
                 out.append(dict(m))
@@ -161,14 +161,14 @@ def _merge_same_extract(lst: list) -> list:
 
 
 def load_markers() -> tuple[dict[str, list], str]:
-    """Extracts/transits : données téléchargées (markers.json) sinon instantané inclus."""
+    """Extracts/transits: downloaded data (markers.json), otherwise the bundled snapshot."""
     snap = {}
     try:
         with open(SNAPSHOT, encoding="utf-8") as fh:
             snap = json.load(fh).get("maps", {})
     except (OSError, ValueError):
         pass
-    data, src = {}, "instantané inclus"
+    data, src = {}, "bundled snapshot"
     try:
         with open(os.path.join(CACHE, "markers.json"), encoding="utf-8") as fh:
             data = json.load(fh)
@@ -177,7 +177,11 @@ def load_markers() -> tuple[dict[str, list], str]:
         pass
     merged = dict(snap)
     merged.update({k: v for k, v in data.items() if v})
-    return {k: _merge_same_extract(v) for k, v in merged.items()}, (src if merged else "aucune")
+    for lst in merged.values():   # data saved by older versions used French labels
+        for m in lst:
+            if m.get("s") == "Partag\u00e9e":
+                m["s"] = "Shared"
+    return {k: _merge_same_extract(v) for k, v in merged.items()}, (src if merged else "none")
 
 
 def pretty(key: str | None) -> str:
@@ -185,7 +189,7 @@ def pretty(key: str | None) -> str:
 
 
 def tarkov_running() -> bool | None:
-    """True/False sous Windows ; None si on ne peut pas savoir."""
+    """True/False on Windows; None if we can't tell."""
     if os.name != "nt":
         return None
     try:
@@ -214,7 +218,7 @@ def make_icon() -> QIcon:
 
 
 def nav_icon(kind: str, color: str) -> QIcon:
-    """Petites icônes dessinées (carte pliée / engrenage), sans fichier externe."""
+    """Small drawn icons (folded map / gear), no external file."""
     pm = QPixmap(40, 40)
     pm.fill(Qt.transparent)
     p = QPainter(pm)
@@ -284,8 +288,8 @@ class MapView(QGraphicsView):
 
 class MainWindow(QWidget):
     def __init__(self, parent=None):
-        # parent=None : fenêtre autonome. Sinon : intégré dans Tarkov Companion (onglet « Carte »),
-        # et c'est la fenêtre parente qui gère taille/position, icône de la barre des tâches, etc.
+        # parent=None: standalone window. Otherwise: embedded in Tarkov Companion (the "Map" tab),
+        # and the parent window handles size/position, the taskbar icon, etc.
         super().__init__(parent, Qt.Window if parent is None else Qt.Widget)
         self.embedded = parent is not None
         self._fitted_once = False
@@ -338,7 +342,7 @@ class MainWindow(QWidget):
 
         if self.current_key is None and self.maps:
             if self.log_map:
-                self.map_source = "log du jeu"
+                self.map_source = "game log"
             self.show_map(self.log_map or sorted(self.maps, key=pretty)[0])
         self._refresh_status()
 
@@ -348,7 +352,7 @@ class MainWindow(QWidget):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
 
-        # --- barre du haut : nom + pastille d'état
+        # --- top bar: name + status pill
         top = QFrame(self, objectName="topbar")
         self.topbar = top
         tl = QHBoxLayout(top)
@@ -366,7 +370,7 @@ class MainWindow(QWidget):
         self.dot = QLabel(pill)
         self.dot.setFixedSize(8, 8)
         pl.addWidget(self.dot)
-        self.pill_text = QLabel("Démarrage…", pill, objectName="pilltext")
+        self.pill_text = QLabel("Starting…", pill, objectName="pilltext")
         pl.addWidget(self.pill_text)
         tl.addWidget(pill)
         tl.addStretch(1)
@@ -378,14 +382,14 @@ class MainWindow(QWidget):
         body.setSpacing(0)
         outer.addLayout(body, 1)
 
-        # --- barre latérale
+        # --- sidebar
         side = QFrame(self, objectName="sidebar")
         side.setFixedWidth(62)
         sl = QVBoxLayout(side)
         sl.setContentsMargins(4, 8, 4, 8)
         sl.setSpacing(4)
-        self.nav_map = QToolButton(side, objectName="nav", text="Carte", checkable=True, checked=True)
-        self.nav_set = QToolButton(side, objectName="nav", text="Réglages", checkable=True)
+        self.nav_map = QToolButton(side, objectName="nav", text="Map", checkable=True, checked=True)
+        self.nav_set = QToolButton(side, objectName="nav", text="Settings", checkable=True)
         for b, kind in ((self.nav_map, "map"), (self.nav_set, "gear")):
             ic = QIcon()
             ic.addPixmap(nav_icon(kind, "#8d8878").pixmap(40, 40), QIcon.Normal, QIcon.Off)
@@ -404,14 +408,14 @@ class MainWindow(QWidget):
         self.stack = QStackedWidget(self)
         body.addWidget(self.stack, 1)
 
-        # --- page carte
+        # --- map page
         self.view = MapView(self)
         self.view.on_mouse = self._mouse_coords
         self.view.on_resize = self._place_floating
         self.stack.addWidget(self.view)
         self._build_floating()
 
-        # --- page réglages
+        # --- settings page
         self.stack.addWidget(self._build_settings())
 
     def _group(self, parent):
@@ -435,8 +439,8 @@ class MainWindow(QWidget):
 
         g1, l1 = self._group(self.toolbar)
         l1.addWidget(QLabel("MAP", g1, objectName="grouplabel"))
-        self.map_combo = QComboBox(g1, toolTip="Choisir la map")
-        self.map_combo.addItem("Auto (détection)", None)
+        self.map_combo = QComboBox(g1, toolTip="Choose the map")
+        self.map_combo.addItem("Auto (detect)", None)
         for k in sorted(self.maps, key=pretty):
             self.map_combo.addItem(pretty(k), k)
         self.map_combo.activated.connect(lambda i: self._set_manual(self.map_combo.itemData(i)))
@@ -444,18 +448,18 @@ class MainWindow(QWidget):
         tb.addWidget(g1)
 
         g2, l2 = self._group(self.toolbar)
-        l2.addWidget(self._flat(g2, "−", "Dézoomer", lambda: self.view.zoom_by(0.8)))
-        l2.addWidget(self._flat(g2, "+", "Zoomer", lambda: self.view.zoom_by(1.25)))
-        l2.addWidget(self._flat(g2, "Ajuster", "Voir toute la carte", self._fit_map))
-        l2.addWidget(self._flat(g2, "◎", "Centrer sur ma position", self._recenter))
+        l2.addWidget(self._flat(g2, "−", "Zoom out", lambda: self.view.zoom_by(0.8)))
+        l2.addWidget(self._flat(g2, "+", "Zoom in", lambda: self.view.zoom_by(1.25)))
+        l2.addWidget(self._flat(g2, "Fit", "Show the whole map", self._fit_map))
+        l2.addWidget(self._flat(g2, "◎", "Center on my position", self._recenter))
         tb.addWidget(g2)
 
         g3, l3 = self._group(self.toolbar)
-        self.trail_cb = QCheckBox("Trace", g3, checked=bool(self.cfg.get("show_trail", True)))
+        self.trail_cb = QCheckBox("Trail", g3, checked=bool(self.cfg.get("show_trail", True)))
         self.trail_cb.toggled.connect(self._set_show_trail)
         l3.addWidget(self.trail_cb)
-        l3.addWidget(self._flat(g3, "Effacer", "Effacer la trace", self._clear_trail))
-        self.color_btn = QToolButton(g3, toolTip="Couleur de la flèche")
+        l3.addWidget(self._flat(g3, "Clear", "Clear the trail", self._clear_trail))
+        self.color_btn = QToolButton(g3, toolTip="Arrow color")
         self.color_btn.setFixedSize(18, 18)
         self.color_btn.clicked.connect(self._pick_color)
         l3.addWidget(self.color_btn)
@@ -464,25 +468,25 @@ class MainWindow(QWidget):
 
         g4, l4 = self._group(self.toolbar)
         self.extract_cb = QCheckBox("Extracts", g4, checked=bool(self.cfg.get("show_extracts", True)),
-                                    toolTip="Vert = PMC · Orange = Scav · Bleu = partagée/co-op · Blanc = PMC et Scav")
+                                    toolTip="Green = PMC · Orange = Scav · Blue = shared/co-op · White = PMC and Scav")
         self.extract_cb.toggled.connect(lambda on: self._toggle_layer("extracts", on))
         self.transit_cb = QCheckBox("Transits", g4, checked=bool(self.cfg.get("show_transits", True)),
-                                    toolTip="Passages vers une autre map")
+                                    toolTip="Passages to another map")
         self.transit_cb.toggled.connect(lambda on: self._toggle_layer("transits", on))
         l4.addWidget(self.extract_cb)
         l4.addWidget(self.transit_cb)
         tb.addWidget(g4)
         self.toolbar.adjustSize()
 
-        # panneau STATUT (repliable)
+        # STATUS panel (collapsible)
         self.status_panel = QFrame(v, objectName="status")
         sp = QVBoxLayout(self.status_panel)
         sp.setContentsMargins(12, 8, 12, 10)
         sp.setSpacing(6)
         head = QHBoxLayout()
-        head.addWidget(QLabel("STATUT", self.status_panel, objectName="grouplabel"))
+        head.addWidget(QLabel("STATUS", self.status_panel, objectName="grouplabel"))
         head.addStretch(1)
-        self.status_toggle = self._flat(self.status_panel, "", "Replier / déplier", self._toggle_status)
+        self.status_toggle = self._flat(self.status_panel, "", "Collapse / expand", self._toggle_status)
         head.addWidget(self.status_toggle)
         sp.addLayout(head)
         self.status_body = QWidget(self.status_panel)
@@ -491,11 +495,11 @@ class MainWindow(QWidget):
         grid.setHorizontalSpacing(24)
         grid.setVerticalSpacing(5)
         self.status_vals = {}
-        for i, (key, label) in enumerate([("map", "Map"), ("source", "Source"), ("floor", "Étage"),
-                                          ("pos", "Position"), ("heading", "Orientation"),
-                                          ("raid", "Raid"), ("raidtime", "Durée du raid"),
-                                          ("extracts", "Extracts"), ("time", "Dernier screenshot"),
-                                          ("count", "Screenshots lus")]):
+        for i, (key, label) in enumerate([("map", "Map"), ("source", "Source"), ("floor", "Floor"),
+                                          ("pos", "Position"), ("heading", "Heading"),
+                                          ("raid", "Raid"), ("raidtime", "Raid time"),
+                                          ("extracts", "Extracts"), ("time", "Last screenshot"),
+                                          ("count", "Screenshots read")]):
             grid.addWidget(QLabel(label, self.status_body, objectName="k"), i, 0)
             val = QLabel("—", self.status_body, objectName="v")
             val.setAlignment(Qt.AlignRight)
@@ -531,7 +535,7 @@ class MainWindow(QWidget):
         w = QWidget(self, objectName="settings")
         lay = QVBoxLayout(w)
         lay.setContentsMargins(24, 20, 24, 20)
-        title = QLabel("Réglages", w)
+        title = QLabel("Settings", w)
         title.setStyleSheet("font-size:18px;font-weight:700;color:#f0ead6;margin-bottom:8px")
         lay.addWidget(title)
         form = QFormLayout()
@@ -543,10 +547,10 @@ class MainWindow(QWidget):
             edit = QLineEdit(self.cfg.get(key, ""), w)
             edit.setPlaceholderText(placeholder)
             edit.editingFinished.connect(lambda: self._set_cfg(key, edit.text().strip()))
-            b = QPushButton("Parcourir…", w)
+            b = QPushButton("Browse…", w)
 
             def browse():
-                d = QFileDialog.getExistingDirectory(self, "Choisir un dossier", edit.text() or os.path.expanduser("~"))
+                d = QFileDialog.getExistingDirectory(self, "Choose a folder", edit.text() or os.path.expanduser("~"))
                 if d:
                     edit.setText(d)
                     self._set_cfg(key, d)
@@ -555,31 +559,31 @@ class MainWindow(QWidget):
             row.addWidget(b)
             return row
 
-        form.addRow("Dossier Screenshots", folder_row("screenshots_dir", ""))
-        form.addRow("Dossier Logs de Tarkov", folder_row("logs_dir", "détection automatique"))
+        form.addRow("Screenshots folder", folder_row("screenshots_dir", ""))
+        form.addRow("Tarkov Logs folder", folder_row("logs_dir", "automatic detection"))
 
         tl = QSpinBox(w, minimum=1, maximum=500, value=int(self.cfg.get("trail_length", 30)))
         tl.valueChanged.connect(lambda v: self._set_cfg("trail_length", v))
         tl.setMaximumWidth(120)
-        form.addRow("Longueur de la trace", tl)
+        form.addRow("Trail length", tl)
         ho = QSpinBox(w, minimum=-180, maximum=180, singleStep=90, value=int(self.cfg.get("heading_offset_deg", 0)))
         ho.valueChanged.connect(lambda v: (self._set_cfg("heading_offset_deg", v), self._update_dynamic()))
         ho.setMaximumWidth(120)
-        form.addRow("Correction de la flèche (°)", ho)
-        cb = QPushButton("Changer la couleur…", w)
+        form.addRow("Arrow correction (°)", ho)
+        cb = QPushButton("Change color…", w)
         cb.setMaximumWidth(220)
         cb.clicked.connect(self._pick_color)
-        form.addRow("Couleur de la flèche", cb)
+        form.addRow("Arrow color", cb)
 
         def check(key, text, after=None):
             c = QCheckBox(text, w, checked=bool(self.cfg.get(key)))
             c.toggled.connect(lambda on: (self._set_cfg(key, bool(on)), after(on) if after else None))
             return c
-        form.addRow("", check("follow", "Recentrer la carte à chaque screenshot"))
-        form.addRow("", check("always_on_top", "Toujours au-dessus des autres fenêtres", self._apply_on_top))
-        form.addRow("", check("delete_screenshots_after_read", "Supprimer les screenshots après lecture"))
+        form.addRow("", check("follow", "Recenter the map on each screenshot"))
+        form.addRow("", check("always_on_top", "Always on top of other windows", self._apply_on_top))
+        form.addRow("", check("delete_screenshots_after_read", "Delete screenshots after reading them"))
         lay.addLayout(form)
-        note = QLabel("Le dossier des logs s'applique au prochain lancement.", w)
+        note = QLabel("The logs folder takes effect the next time the app starts.", w)
         note.setStyleSheet("color:#8d8878")
         lay.addWidget(note)
         lay.addStretch(1)
@@ -605,7 +609,7 @@ class MainWindow(QWidget):
         self._update_watch_status()
 
     def _apply_on_top(self, on):
-        win = self.window()  # la fenêtre principale, même quand la carte est un onglet
+        win = self.window()  # the main window, even when the map is a tab
         win.setWindowFlag(Qt.WindowStaysOnTopHint, bool(on))
         win.show()
 
@@ -615,7 +619,7 @@ class MainWindow(QWidget):
                                      "QToolButton:hover{border-color:#fff}")
 
     def _pick_color(self):
-        c = QColorDialog.getColor(QColor(self.cfg.get("arrow_color", "#FFD400")), self, "Couleur de la flèche")
+        c = QColorDialog.getColor(QColor(self.cfg.get("arrow_color", "#FFD400")), self, "Arrow color")
         if c.isValid():
             self._set_cfg("arrow_color", c.name())
             self._paint_color_btn()
@@ -629,28 +633,28 @@ class MainWindow(QWidget):
         self.tray = QSystemTrayIcon(make_icon(), self)
         self.tray.setToolTip(APP_NAME)
         menu = QMenu()
-        menu.addAction("Afficher", lambda: (self.showNormal(), self.raise_(), self.activateWindow()))
+        menu.addAction("Show", lambda: (self.showNormal(), self.raise_(), self.activateWindow()))
         menu.addSeparator()
-        menu.addAction("Quitter", QApplication.quit)
+        menu.addAction("Quit", QApplication.quit)
         self.tray.setContextMenu(menu)
         if QSystemTrayIcon.isSystemTrayAvailable():
             self.tray.show()
         self._tray_menu = menu
 
-    # ================================================================ état
+    # ================================================================ status
     def _update_watch_status(self):
         d = self.cfg["screenshots_dir"]
         running = tarkov_running()
         if running is False:
-            self.logwatch.raid.end()  # jeu fermé : le raid est forcément fini
+            self.logwatch.raid.end()  # game closed: the raid is necessarily over
         if not self.maps:
-            color, text = RED, "Aucune carte téléchargée"
+            color, text = RED, "No maps downloaded"
         elif not os.path.isdir(d):
-            color, text = RED, f"Dossier introuvable : {d}"
+            color, text = RED, f"Folder not found: {d}"
         elif running is False:
-            color, text = ORANGE, "En attente de Tarkov…"
+            color, text = ORANGE, "Waiting for Tarkov…"
         else:
-            color, text = GREEN, f"Surveillance de {d}"
+            color, text = GREEN, f"Watching {d}"
         self.dot.setStyleSheet(f"background:{color};border-radius:4px")
         self.pill_text.setText(text)
         self.pill_text.setToolTip(d)
@@ -666,7 +670,7 @@ class MainWindow(QWidget):
         here = bool(p and self.current_key in self.maps and self.trail and self.trail[-1][0] == self.current_key)
         if here:
             layer = self.maps[self.current_key].layer_for(p)
-        sv["floor"].setText(layer["name"] if layer else ("Principal" if here else "—"))
+        sv["floor"].setText(layer["name"] if layer else ("Main" if here else "—"))
         sv["pos"].setText(f"{p.x:.1f}, {p.z:.1f}  (h {p.y:.1f})" if p else "—")
         if here:
             hd = self.maps[self.current_key].projection.heading_deg(p) + float(self.cfg.get("heading_offset_deg", 0))
@@ -680,7 +684,7 @@ class MainWindow(QWidget):
             sv["extracts"].setText(f"{n} · {self.markers_src}")
             sv["extracts"].setStyleSheet("")
         else:
-            sv["extracts"].setText("aucune donnée pour cette map")
+            sv["extracts"].setText("no data for this map")
             sv["extracts"].setStyleSheet(f"color:{RED}")
         self._refresh_raid()
         QTimer.singleShot(0, self._place_floating)
@@ -692,7 +696,7 @@ class MainWindow(QWidget):
         self.coords.setText(f"x {x:.1f}   z {z:.1f}")
         self._place_floating()
 
-    # ================================================================ fenêtre
+    # ================================================================ window
     def _restore_geometry(self):
         g = self.cfg.get("geometry")
         if g and len(g) == 4:
@@ -721,23 +725,23 @@ class MainWindow(QWidget):
 
     def showEvent(self, ev):
         super().showEvent(ev)
-        if not self._fitted_once:  # pas à chaque changement d'onglet : on garde ton zoom
+        if not self._fitted_once:  # not on every tab switch: keep your zoom
             self._fitted_once = True
             QTimer.singleShot(0, self._fit_map)
         QTimer.singleShot(0, self._place_floating)
 
-    # ================================================================ données
+    # ================================================================ data
     def _set_manual(self, key):
         self.manual_key = key
-        self.map_source = "manuel" if key else ("log du jeu" if self.log_map else "coordonnées")
+        self.map_source = "manual" if key else ("game log" if self.log_map else "coordinates")
         self.show_map(key or self.log_map or self.current_key)
 
     def _clear_trail(self):
-        self.trail = self.trail[-1:]  # garde seulement la position actuelle
+        self.trail = self.trail[-1:]  # keep only the current position
         self._update_dynamic()
 
     def _prime_screenshots(self):
-        """Mémorise les screenshots existants ; affiche le plus récent s'il a < 15 min."""
+        """Remembers existing screenshots; shows the latest one if it is < 15 min old."""
         d = self.cfg["screenshots_dir"]
         latest = None
         try:
@@ -755,14 +759,14 @@ class MainWindow(QWidget):
         new_raid = self.logwatch.raid.raid_counter != self._raid_counter
         self._raid_counter = self.logwatch.raid.raid_counter
         if new_raid:
-            # nouveau raid : on repart d'une trace vide
+            # new raid: start with an empty trail
             self.trail.clear()
             self.last_pos = None
         if k and k != self.log_map:
             self.log_map = k
             self.trail.clear()
             if self.manual_key is None:
-                self.map_source = "log du jeu"
+                self.map_source = "game log"
                 self.show_map(k)
         elif new_raid:
             self._update_dynamic()
@@ -807,13 +811,13 @@ class MainWindow(QWidget):
 
     def choose_map(self, pos: Position) -> tuple[str | None, str]:
         if self.manual_key:
-            return self.manual_key, "manuel"
+            return self.manual_key, "manual"
         if self.log_map and self.log_map in self.maps:
-            return self.log_map, "log du jeu"
+            return self.log_map, "game log"
         k = guess_map_by_bounds(self.maps.values(), pos, self.current_key)
         if k:
-            return k, "coordonnées"
-        return self.current_key, "carte affichée"
+            return k, "coordinates"
+        return self.current_key, "map on screen"
 
     def handle_position(self, pos: Position):
         self.logwatch.poll()
@@ -829,7 +833,7 @@ class MainWindow(QWidget):
         if self.cfg.get("follow"):
             self._recenter()
 
-    # ================================================================ rendu
+    # ================================================================ drawing
     def _pix(self, rel: str) -> QPixmap:
         if rel not in self._img_cache:
             self._img_cache[rel] = QPixmap(os.path.join(CACHE, rel))
@@ -854,8 +858,8 @@ class MainWindow(QWidget):
         return QRectF(x0 * K, y0 * K, (x1 - x0) * K, (y1 - y0) * K)
 
     def show_map(self, key: str | None):
-        """Change de map si besoin, puis met à jour la flèche/trace.
-        La vue (zoom, position) n'est jamais modifiée par un screenshot."""
+        """Switches map if needed, then updates the arrow/trail.
+        The view (zoom, position) is never changed by a screenshot."""
         if not key or key not in self.maps:
             self._refresh_status()
             return
@@ -875,12 +879,12 @@ class MainWindow(QWidget):
         self._update_dynamic()
 
     def reload_maps(self):
-        """Relit maps_cache (après le premier téléchargement) sans redémarrer l'application."""
+        """Reloads maps_cache (after the first download) without restarting the app."""
         self.maps = load_maps()
         self.markers, self.markers_src = load_markers()
         self._img_cache.clear()
         self.map_combo.clear()
-        self.map_combo.addItem("Auto (détection)", None)
+        self.map_combo.addItem("Auto (detect)", None)
         for k in sorted(self.maps, key=pretty):
             self.map_combo.addItem(pretty(k), k)
         self.logwatch = LogWatcher(find_logs_dirs([self.cfg.get("logs_dir", "")]), self.maps.keys())
@@ -888,14 +892,14 @@ class MainWindow(QWidget):
         self._raid_counter = self.logwatch.raid.raid_counter
         self.current_key = None
         if self.maps:
-            self.map_source = "log du jeu" if self.log_map else "—"
+            self.map_source = "game log" if self.log_map else "—"
             self.show_map(self.log_map or sorted(self.maps, key=pretty)[0])
         self.proc_timer.start()
         self._update_watch_status()
 
     def refresh_markers_in_background(self):
-        """Met à jour les extracts depuis tarkov.dev (au plus une fois par semaine).
-        En cas d'échec, l'instantané inclus reste utilisé."""
+        """Updates the extracts from tarkov.dev (at most once a week).
+        If it fails, the bundled snapshot is still used."""
         import threading
         path = os.path.join(CACHE, "markers.json")
         try:
@@ -939,7 +943,7 @@ class MainWindow(QWidget):
             it.setVisible(bool(on))
 
     def _build_markers(self, key):
-        """Extracts et transits de la map (données locales de setup_data.py)."""
+        """Extracts and transits of the map (local data from setup_data.py)."""
         self._marker_items = {"extracts": [], "transits": []}
         mi = self.maps[key]
         scene = self.view.scene()
@@ -962,7 +966,7 @@ class MainWindow(QWidget):
             self._marker_items[cat].append(g)
 
     def _poi(self, x, y, color, text, square=False):
-        """Épingle (dessinée ici) + nom en majuscules sous l'épingle."""
+        """Pin (drawn here) + name in capitals under the pin."""
         g = QGraphicsItemGroup()
         pin = QPainterPath()
         pin.moveTo(0, 0)
@@ -974,10 +978,10 @@ class MainWindow(QWidget):
         body.setPen(QPen(color, 2.5))
         g.addToGroup(body)
         glyph = QPainterPath()
-        if square:  # transit : deux flèches opposées
+        if square:  # transit: two opposite arrows
             glyph.moveTo(-6, -25); glyph.lineTo(5, -25); glyph.moveTo(2, -28); glyph.lineTo(5, -25); glyph.lineTo(2, -22)
             glyph.moveTo(6, -19); glyph.lineTo(-5, -19); glyph.moveTo(-2, -22); glyph.lineTo(-5, -19); glyph.lineTo(-2, -16)
-        else:  # extract : porte + flèche de sortie
+        else:  # extract: door + exit arrow
             glyph.addRect(-6, -29, 7, 13)
             glyph.moveTo(-1, -22); glyph.lineTo(7, -22); glyph.moveTo(4, -25); glyph.lineTo(7, -22); glyph.lineTo(4, -19)
         gi = QGraphicsPathItem(glyph)
@@ -1013,7 +1017,7 @@ class MainWindow(QWidget):
             self.view.zoom = self.view.transform().m11()
 
     def _update_dynamic(self):
-        """Retire et redessine uniquement l'étage, la trace et la flèche."""
+        """Removes and redraws only the floor, the trail and the arrow."""
         key = self.current_key
         if key not in self.maps:
             return
@@ -1039,7 +1043,7 @@ class MainWindow(QWidget):
                     path.lineTo(px * K, py * K)
                 line = QGraphicsPathItem(path)
                 pen = QPen(QColor(TRAIL), 2, Qt.DashLine)
-                pen.setCosmetic(True)  # épaisseur constante quel que soit le zoom
+                pen.setCosmetic(True)  # same thickness at any zoom
                 line.setPen(pen)
                 line.setZValue(4)
                 scene.addItem(line)
@@ -1085,11 +1089,11 @@ class MainWindow(QWidget):
             self.view.centerOn(px * K, py * K)
 
 
-Overlay = MainWindow  # compatibilité
+Overlay = MainWindow  # compatibility
 
 
 class _Capture:
-    """Récupère les print() des scripts de téléchargement (pas de console en .exe)."""
+    """Captures the print() output of the download scripts (no console in the .exe)."""
     def __init__(self):
         self.last = ""
 
@@ -1103,14 +1107,14 @@ class _Capture:
 
 
 def first_run_download(w: "MainWindow"):
-    """Premier lancement sans cartes : propose de les télécharger dans l'appli."""
+    """First launch without maps: offers to download them inside the app."""
     from PySide6.QtWidgets import QMessageBox
     import threading
     r = QMessageBox.question(
         w, APP_NAME,
-        "Les cartes ne sont pas encore téléchargées.\n\n"
-        "Les télécharger maintenant ? (une seule fois, quelques minutes ; "
-        "ensuite l'application fonctionne hors ligne)")
+        "The maps are not downloaded yet.\n\n"
+        "Download them now? (only once, a few minutes; "
+        "after that the app works offline)")
     if r != QMessageBox.Yes:
         return
     cap = _Capture()
@@ -1137,14 +1141,14 @@ def first_run_download(w: "MainWindow"):
 
     def check():
         w.dot.setStyleSheet(f"background:{ORANGE};border-radius:4px")
-        w.pill_text.setText("Téléchargement des cartes… " + cap.last[:80])
+        w.pill_text.setText("Downloading maps… " + cap.last[:80])
         if state["done"]:
             timer.stop()
             if state["err"] and not os.path.exists(os.path.join(CACHE, "maps_index.json")):
-                QMessageBox.warning(w, APP_NAME, f"Échec du téléchargement : {state['err']}")
+                QMessageBox.warning(w, APP_NAME, f"Download failed: {state['err']}")
                 return
             w.reload_maps()
-            QMessageBox.information(w, APP_NAME, "Cartes prêtes.")
+            QMessageBox.information(w, APP_NAME, "Maps ready.")
 
     timer.timeout.connect(check)
     timer.start(500)

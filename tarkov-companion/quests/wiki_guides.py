@@ -1,8 +1,8 @@
-"""Images du « Guide » du wiki (escapefromtarkov.fandom.com) pour chaque quête.
+"""Pictures from the wiki's "Guide" section (escapefromtarkov.fandom.com) for each quest.
 
-Téléchargées une seule fois, à la première ouverture d'une quête, puis gardées dans
-data/guides/ (fonctionne ensuite hors ligne). Aucune donnée personnelle n'est envoyée :
-seulement le nom de la page du wiki.
+Downloaded only once, the first time a quest is opened, then kept in
+data/guides/ (works offline afterwards). No personal data is sent:
+only the name of the wiki page.
 """
 from __future__ import annotations
 
@@ -23,11 +23,11 @@ GUIDES_DIR = os.path.join(DATA_DIR, "guides")
 IMG_DIR = os.path.join(GUIDES_DIR, "img")
 API = "https://escapefromtarkov.fandom.com/api.php"
 UA = {"User-Agent": "TarkovCompanion/1.0 (quest guide viewer)"}
-IMG_WIDTH = 1280   # largeur demandée au wiki (assez pour zoomer, ~150 Ko par image)
+IMG_WIDTH = 1280   # width requested from the wiki (enough to zoom, ~150 KB per image)
 EXT = {"image/webp": ".webp", "image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif"}
 
 
-# --- Réseau ---------------------------------------------------------------------------
+# --- Network -------------------------------------------------------------------------
 def _get_urllib(url: str, timeout: float) -> tuple[bytes, str]:
     req = urllib.request.Request(url, headers=UA)
     with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -35,7 +35,7 @@ def _get_urllib(url: str, timeout: float) -> tuple[bytes, str]:
 
 
 def _get_powershell(url: str, timeout: float) -> tuple[bytes, str]:
-    """Repli Windows (proxy, antivirus, certificats de Windows), comme setup_quests."""
+    """Windows fallback (Windows proxy, antivirus, certificates), like setup_quests."""
     import subprocess
     import tempfile
     with tempfile.TemporaryDirectory() as d:
@@ -65,11 +65,11 @@ def http_get(url: str, timeout: float = 20) -> tuple[bytes, str]:
         except Exception as e:  # noqa: BLE001
             errs.append(str(e)[:200])
         if i == 0:
-            time.sleep(0.8)   # le wiki renvoie parfois un 503 passager
+            time.sleep(0.8)   # the wiki sometimes returns a transient 503
     raise OSError(" | ".join(errs))
 
 
-# --- Lecture de la page -----------------------------------------------------------------
+# --- Page parsing -----------------------------------------------------------------
 def page_from_url(wiki_url: str) -> str:
     return urllib.parse.unquote(wiki_url.rstrip("/").rsplit("/wiki/", 1)[-1])
 
@@ -79,7 +79,7 @@ def _attrs(tag: str) -> dict:
 
 
 def guide_section(page_html: str) -> str:
-    """Le HTML entre le titre « Guide » et le titre <h2> suivant."""
+    """The HTML between the "Guide" heading and the next <h2> heading."""
     m = re.search(r'<h2[^>]*>\s*<span class="mw-headline" id="Guide"', page_html)
     if not m:
         return ""
@@ -90,9 +90,9 @@ def guide_section(page_html: str) -> str:
 
 
 def parse_guide(section: str) -> dict:
-    """Section Guide -> {'blocks': [...], 'images': [{'url', 'caption', 'ratio'}]}, dans l'ordre du wiki.
-    blocks : ["h", sous-titre] | ["p", paragraphe] | ["img", n° dans images].
-    ratio = hauteur / largeur (pour réserver la place de l'image avant son téléchargement)."""
+    """Guide section -> {'blocks': [...], 'images': [{'url', 'caption', 'ratio'}]}, in wiki order.
+    blocks: ["h", subheading] | ["p", paragraph] | ["img", index in images].
+    ratio = height / width (to reserve the image's space before it is downloaded)."""
     images, index = [], {}
 
     def img_token(m):
@@ -108,11 +108,11 @@ def parse_guide(section: str) -> dict:
         images.append({"url": url, "caption": a.get("title", ""), "ratio": ratio})
         return f"\n@@IMG{index[url]}@@\n"
 
-    body = re.sub(r"<table.*?</table>", "", section, flags=re.S)          # tableau des objets de quête
+    body = re.sub(r"<table.*?</table>", "", section, flags=re.S)          # quest items table
     body = re.sub(r'<span class="mw-editsection">.*?\]</span>\s*</span>', "", body, flags=re.S)
     body = re.sub(r'(<a\s[^>]*class="mw-file-description[^"]*"[^>]*>)(\s*<img[^>]*>)?', img_token, body)
     body = re.sub(r'<div class="(gallerytext|thumbcaption)">.*?</div>|<figcaption>.*?</figcaption>', "",
-                  body, flags=re.S)                                        # légendes : déjà dans « title »
+                  body, flags=re.S)                                        # captions: already in "title"
     body = re.sub(r"<(h3|h4)[^>]*>", "\n@@H@@", body)
     body = re.sub(r"</(p|li|h3|h4|dd|dt|div|ul|ol|figure)>|<br\s*/?>", "\n", body)
     body = _html.unescape(re.sub(r"<[^>]+>", "", body))
@@ -147,7 +147,7 @@ def _file_name(url: str, ctype: str) -> str:
 
 
 def _existing(url: str) -> str:
-    """Nom du fichier si cette image est déjà téléchargée (partagée entre quêtes, ou ↻)."""
+    """File name if this image is already downloaded (shared between quests, or ↻)."""
     for ext in set(EXT.values()):
         name = _file_name(url, next(k for k, v in EXT.items() if v == ext))
         if os.path.exists(os.path.join(IMG_DIR, name)):
@@ -156,13 +156,13 @@ def _existing(url: str) -> str:
 
 
 def _download_image(url: str) -> str:
-    """Télécharge une image (version réduite, sinon l'originale) ; renvoie le nom du fichier."""
+    """Downloads an image (scaled-down version, otherwise the original); returns the file name."""
     name = _existing(url)
     if name:
         return name
     try:
-        # Le wiki refuse parfois la version réduite (503) ou met longtemps à la générer :
-        # au-delà de 6 s, on prend l'originale (presque toujours instantanée).
+        # The wiki sometimes refuses the scaled-down version (503) or takes long to generate it:
+        # after 6 s, take the original (almost always instant).
         data, ctype = _get_urllib(_scaled(url), 6)
     except Exception:  # noqa: BLE001
         data, ctype = http_get(url)
@@ -170,7 +170,7 @@ def _download_image(url: str) -> str:
     part = os.path.join(IMG_DIR, f"{name}.{threading.get_ident()}.part")
     with open(part, "wb") as f:
         f.write(data)
-    os.replace(part, os.path.join(IMG_DIR, name))   # jamais d'image à moitié écrite
+    os.replace(part, os.path.join(IMG_DIR, name))   # never a half-written image
     return name
 
 
@@ -195,7 +195,7 @@ def load_guide(qid: str) -> dict | None:
 
 
 def fetch_page(wiki_url: str) -> dict:
-    """Lit la section Guide sur le wiki (texte + liste des images, rien d'enregistré)."""
+    """Reads the Guide section from the wiki (text + image list, nothing saved)."""
     page = page_from_url(wiki_url)
     q = urllib.parse.urlencode({"action": "parse", "page": page, "prop": "text", "format": "json",
                                 "formatversion": 2, "redirects": 1})
@@ -208,12 +208,12 @@ def fetch_page(wiki_url: str) -> dict:
 
 
 def fetch_guide(qid: str, wiki_url: str, on_page=None, on_image=None) -> dict:
-    """Télécharge la section Guide + ses images, l'enregistre et la renvoie (lève OSError).
-    on_page(guide) : dès que le texte est lu ; on_image(n, chemin) : à chaque image arrivée.
-    (Appelés depuis des threads de téléchargement.)"""
+    """Downloads the Guide section + its images, saves it and returns it (raises OSError).
+    on_page(guide): as soon as the text is read; on_image(n, path): for each image that arrives.
+    (Called from download threads.)"""
     g = fetch_page(wiki_url)
     if on_page:
-        on_page(json.loads(json.dumps(g)))   # copie
+        on_page(json.loads(json.dumps(g)))   # copy
     os.makedirs(IMG_DIR, exist_ok=True)
     with ThreadPoolExecutor(4) as ex:
         futs = {ex.submit(_safe, _download_image, im["url"]): i for i, im in enumerate(g["images"])}

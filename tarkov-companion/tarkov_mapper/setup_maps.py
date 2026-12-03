@@ -1,15 +1,15 @@
-"""Télécharge UNE FOIS les cartes et les calibrations, puis les convertit en PNG
-locaux. Après ça, l'overlay fonctionne 100 % hors ligne.
+"""Downloads the maps and their calibrations ONCE, then converts them to local
+PNGs. After that, the map works 100% offline.
 
-Sources (communautaires, open source) :
-  - maps.json (calibrations)  : github.com/the-hideout/tarkov-dev  (licence MIT)
-  - cartes SVG               : github.com/the-hideout/tarkov-dev-svg-maps
-                               (CC BY-NC-SA 4.0 : usage perso non commercial,
-                               attribution, et interdit dans un logiciel de triche)
-  - tuiles PNG (Labs, Labyrinth, Icebreaker, étages de Reserve...) : assets.tarkov.dev
+Sources (community, open source):
+  - maps.json (calibrations)  : github.com/the-hideout/tarkov-dev  (MIT licence)
+  - SVG maps                  : github.com/the-hideout/tarkov-dev-svg-maps
+                               (CC BY-NC-SA 4.0: personal non-commercial use,
+                               attribution, and not allowed in cheating software)
+  - PNG tiles (Labs, Labyrinth, Icebreaker, Reserve floors...) : assets.tarkov.dev
 
-Usage :  python setup_maps.py            (toutes les maps)
-         python setup_maps.py customs woods   (seulement certaines)
+Usage:  python setup_maps.py                (all maps)
+        python setup_maps.py customs woods  (only some)
 """
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 
-# Dossier de l'appli (à côté du .exe une fois compilé)
+# App folder (next to the .exe once built)
 HERE = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from core import Projection  # noqa: E402
@@ -32,9 +32,9 @@ CACHE = os.environ.get("TM_CACHE", os.path.join(HERE, "maps_cache"))
 MAPS_JSON_URL = os.environ.get(
     "TM_MAPS_JSON", "https://raw.githubusercontent.com/the-hideout/tarkov-dev/main/src/data/maps.json")
 SVG_GIT = "https://raw.githubusercontent.com/the-hideout/tarkov-dev-svg-maps/main/"
-TILE_HOST_OVERRIDE = os.environ.get("TM_TILE_HOST")  # pour les tests
+TILE_HOST_OVERRIDE = os.environ.get("TM_TILE_HOST")  # for tests
 UA = {"User-Agent": "tarkov-mapper-local/1.0"}
-TARGET_PX = 3072  # taille du plus grand côté des images produites
+TARGET_PX = 3072  # longest side of the generated images
 SVG_NS = "http://www.w3.org/2000/svg"
 
 
@@ -55,7 +55,7 @@ def load_svg_tree(data: bytes) -> ET.ElementTree:
 
 
 def svg_with_groups(data: bytes, keep: set[str]) -> bytes:
-    """Copie du SVG où seuls les groupes de premier niveau 'keep' sont visibles."""
+    """Copy of the SVG where only the top-level groups in 'keep' are visible."""
     tree = load_svg_tree(data)
     root = tree.getroot()
     for child in list(root):
@@ -77,7 +77,7 @@ def render_svg(data: bytes, out_path: str) -> tuple[int, int]:
 
     r = QSvgRenderer(QByteArray(data))
     if not r.isValid():
-        raise RuntimeError("SVG invalide")
+        raise RuntimeError("invalid SVG")
     vb = r.viewBoxF()
     scale = TARGET_PX / max(vb.width(), vb.height())
     w, h = max(1, round(vb.width() * scale)), max(1, round(vb.height() * scale))
@@ -91,9 +91,9 @@ def render_svg(data: bytes, out_path: str) -> tuple[int, int]:
     return w, h
 
 
-# ------------------------------------------------------------------- tuiles
+# -------------------------------------------------------------------- tiles
 def stitch_tiles(url_tpl: str, box, tile_size: int, min_z: int, max_z: int, out_path: str):
-    """Assemble les tuiles Leaflet couvrant 'box' et recadre exactement dessus."""
+    """Stitches the Leaflet tiles covering 'box' and crops exactly to it."""
     from PySide6.QtGui import QImage, QPainter, QColor
 
     if TILE_HOST_OVERRIDE:
@@ -129,7 +129,7 @@ def stitch_tiles(url_tpl: str, box, tile_size: int, min_z: int, max_z: int, out_
                 p.drawImage(round(tx * tile_size - px0), round(ty * tile_size - py0), t)
     p.end()
     if got == 0:
-        raise RuntimeError("aucune tuile téléchargée")
+        raise RuntimeError("no tile downloaded")
     img.save(out_path)
     return w, h, got, len(jobs)
 
@@ -140,10 +140,10 @@ def build(only: list[str]):
 
     _app = QGuiApplication.instance() or QGuiApplication(sys.argv[:1])
     os.makedirs(CACHE, exist_ok=True)
-    print("Téléchargement des calibrations (maps.json)...")
+    print("Downloading calibrations (maps.json)...")
     raw = fetch(MAPS_JSON_URL)
     if not raw:
-        sys.exit("Impossible de télécharger maps.json. Vérifie ta connexion.")
+        sys.exit("Could not download maps.json. Check your connection.")
     with open(os.path.join(CACHE, "maps_source.json"), "wb") as fh:
         fh.write(raw)
     groups = json.loads(raw)
@@ -167,12 +167,12 @@ def build(only: list[str]):
                 if entry:
                     entry["name"] = g.get("normalizedName", key)
                     index[key] = entry
-            except Exception as e:  # une map en échec ne bloque pas les autres
-                print(f"  ÉCHEC {key}: {e}")
+            except Exception as e:  # one failing map doesn't block the others
+                print(f"  FAILED {key}: {e}")
 
     with open(index_path, "w", encoding="utf-8") as fh:
         json.dump({"maps": list(index.values())}, fh, indent=1)
-    print(f"\nTerminé : {len(index)} maps prêtes dans {CACHE}")
+    print(f"\nDone: {len(index)} maps ready in {CACHE}")
 
 
 def build_map(m: dict) -> dict | None:
@@ -194,7 +194,7 @@ def build_map(m: dict) -> dict | None:
         name = m["svgPath"].rsplit("/", 1)[-1]
         svg = fetch(m["svgPath"]) or fetch(SVG_GIT + name)
         if not svg:
-            print("  SVG introuvable, essai des tuiles")
+            print("  SVG not found, trying tiles")
     if svg:
         sbox = proj.box(m.get("svgBounds") or bounds)
         base_svg = svg_with_groups(svg, {m.get("svgLayer") or ""})
@@ -205,9 +205,9 @@ def build_map(m: dict) -> dict | None:
         box = proj.box(bounds)
         w, h, got, tot = stitch_tiles(m["tilePath"], box, tile_size, min_z, max_z, os.path.join(d, "base.png"))
         entry["base"] = {"file": f"{key}/base.png", "box": list(box)}
-        print(f"  base tuiles {w}x{h} ({got}/{tot} tuiles)")
+        print(f"  base tiles {w}x{h} ({got}/{tot} tiles)")
     else:
-        print("  aucune image disponible, ignorée")
+        print("  no image available, skipped")
         return None
 
     for i, layer in enumerate(m.get("layers", []) or []):
@@ -225,11 +225,11 @@ def build_map(m: dict) -> dict | None:
             else:
                 continue
         except Exception as e:
-            print(f"  étage '{layer.get('name')}' ignoré: {e}")
+            print(f"  floor '{layer.get('name')}' skipped: {e}")
             continue
         entry["layers"].append({"name": layer.get("name", fn), "file": f"{key}/{fn}",
                                 "box": list(box), "extents": layer["extents"]})
-        print(f"  étage {layer.get('name')}")
+        print(f"  floor {layer.get('name')}")
     return entry
 
 

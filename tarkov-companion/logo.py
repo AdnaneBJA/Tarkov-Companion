@@ -1,10 +1,10 @@
-"""Logo de Tarkov Companion, dessiné en code (net à toutes les tailles, aucun fichier à fournir).
+"""Tarkov Companion logo, drawn in code (sharp at every size, no image file needed).
 
-- make_icon()  : QIcon pour la fenêtre, la barre des tâches et la zone de notification.
-- python logo.py : régénère icon.ico (utilisé par build_exe.bat pour l'icône du .exe).
+- make_icon()    : QIcon for the window, the taskbar and the system tray.
+- python logo.py : regenerates icon.ico (used by build_exe.bat for the .exe icon).
 
-Le dessin : la flèche de navigation jaune (la carte) et un badge bleu coché (les quêtes),
-dans un carré sombre arrondi bordé de jaune.
+The drawing: the yellow navigation arrow (the map) and a blue check badge (the quests),
+in a dark rounded square with a yellow border.
 """
 from __future__ import annotations
 
@@ -26,22 +26,22 @@ ICO_PATH = os.path.join(HERE, "icon.ico")
 
 
 def draw(size: int) -> QImage:
-    """Le logo à une taille donnée (en pixels). En dessous de 28 px, dessin simplifié."""
+    """The logo at a given size (in pixels). Below 28 px, a simplified drawing."""
     img = QImage(size, size, QImage.Format_ARGB32_Premultiplied)
     img.fill(Qt.transparent)
     p = QPainter(img)
     p.setRenderHint(QPainter.Antialiasing)
-    p.scale(size / 100.0, size / 100.0)           # on dessine sur une grille de 100 x 100
+    p.scale(size / 100.0, size / 100.0)           # draw on a 100 x 100 grid
     small = size < 28
 
-    # Fond : carré arrondi sombre, bord jaune
+    # Background: dark rounded square, yellow border
     bw = 7 if small else 5
     p.setPen(QPen(QColor(YELLOW), bw))
     p.setBrush(QColor(BG))
     m = bw / 2 + 1
     p.drawRoundedRect(QRectF(m, m, 100 - 2 * m, 100 - 2 * m), 22, 22)
 
-    # Flèche de navigation (celle qui montre ta position sur la carte)
+    # Navigation arrow (the one showing your position on the map)
     arrow = QPolygonF([QPointF(0, -34), QPointF(24, 30), QPointF(0, 17), QPointF(-24, 30)])
     tr = QTransform()
     if small:
@@ -54,10 +54,10 @@ def draw(size: int) -> QImage:
     p.setBrush(QColor(ARROW))
     p.drawPolygon(tr.map(arrow))
 
-    # Badge « quête terminée » : rond bleu + coche (absent en très petit, illisible)
+    # "Quest done" badge: blue circle + check mark (left out when tiny, unreadable)
     if not small:
         c, r = QPointF(73, 73), 16
-        p.setPen(QPen(QColor(BG), 5))              # liseré sombre qui détache le badge de la flèche
+        p.setPen(QPen(QColor(BG), 5))              # dark ring separating the badge from the arrow
         p.setBrush(QColor(BLUE))
         p.drawEllipse(c, r, r)
         check = QPainterPath(QPointF(c.x() - 8, c.y() + 0.5))
@@ -89,7 +89,7 @@ def _png(img: QImage) -> bytes:
 
 
 def write_ico(path: str = ICO_PATH):
-    """Fichier .ico multi-tailles (images PNG, format accepté par Windows Vista et +)."""
+    """Multi-size .ico file (PNG images, a format Windows Vista and later accept)."""
     sizes = (16, 24, 32, 48, 64, 128, 256)
     pngs = [_png(draw(s)) for s in sizes]
     out = struct.pack("<HHH", 0, 1, len(sizes))

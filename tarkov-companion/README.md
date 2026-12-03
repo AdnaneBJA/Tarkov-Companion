@@ -31,12 +31,12 @@ files (name, friends' codes, folders, window position): your friend starts fresh
 | `main.py` | the window with the two tabs (entry point) |
 | `tarkov_mapper/` | map tab: `mapper.py` (UI), `core.py`, `setup_maps.py` / `setup_data.py` (downloads) |
 | `tarkov_mapper/config.json`, `maps_cache/` | map settings and downloaded maps |
-| `quetes/` | quests tab: `quests_app.py` (UI), `quests_core.py`, `setup_quests.py` (download) |
-| `quetes/config.json`, `data/quests.json` | quest profile/friends and downloaded quest list |
+| `quests/` | quests tab: `quests_app.py` (UI), `quests_core.py`, `setup_quests.py` (download) |
+| `quests/config.json`, `data/quests.json` | quest profile/friends and downloaded quest list |
 | `companion.json` | window position and last tab |
 
 Tests: `python -m unittest discover -s tarkov_mapper/tests` and
-`python -m unittest discover -s quetes/tests`.
+`python -m unittest discover -s quests/tests`.
 
 Update the maps after a game patch: `python tarkov_mapper/setup_maps.py`.
 Update the quest list: Quests tab > Settings > "Update from tarkov.dev".

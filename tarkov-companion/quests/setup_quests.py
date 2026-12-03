@@ -1,11 +1,10 @@
-"""Télécharge la liste des quêtes depuis l'API publique et open source de
-tarkov.dev (en français et en anglais, PvP et PvE) et l'enregistre dans
-data/quests.json.
+"""Downloads the quest list from tarkov.dev's public, open-source API
+(in English, PvP and PvE) and saves it to data/quests.json.
 
-Ce sont de simples requêtes de lecture : rien sur toi n'est envoyé.
-Ensuite, l'application lit seulement ce fichier local.
+These are plain read requests: nothing about you is sent.
+After that, the app only reads this local file.
 
-Usage :  python setup_quests.py
+Usage:  python setup_quests.py
 """
 from __future__ import annotations
 
@@ -20,7 +19,7 @@ HERE = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.
 DATA_DIR = os.environ.get("TQ_DATA", os.path.join(HERE, "data"))
 QUESTS_FILE = os.path.join(DATA_DIR, "quests.json")
 API = os.environ.get("TQ_API", "https://api.tarkov.dev/graphql")
-HEADERS = {"User-Agent": "tarkov-quetes-local/1.0", "Content-Type": "application/json"}
+HEADERS = {"User-Agent": "tarkov-quests-local/1.0", "Content-Type": "application/json"}
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from quests_core import merge_api_tasks  # noqa: E402
@@ -29,12 +28,11 @@ FULL = """id name wikiLink minPlayerLevel kappaRequired lightkeeperRequired fact
   trader { normalizedName name } map { name }
   taskRequirements { task { id } status }
   objectives { id description optional maps { name } }"""
-# Version réduite si l'API a renommé un champ facultatif
+# Reduced version in case the API renamed an optional field
 FULL_MIN = """id name wikiLink minPlayerLevel kappaRequired
   trader { normalizedName name } map { name }
   taskRequirements { task { id } status }
   objectives { id description maps { name } }"""
-LIGHT = "id name trader { name } map { name } objectives { id description maps { name } }"
 MODES = {"regular": "PvP", "pve": "PvE"}
 
 
@@ -55,7 +53,7 @@ def _post_urllib(body: bytes) -> bytes:
 
 
 def _post_powershell(body: bytes) -> bytes:
-    """Repli Windows : passe par PowerShell (proxy, antivirus et certificats de Windows)."""
+    """Windows fallback: goes through PowerShell (Windows proxy, antivirus and certificates)."""
     import subprocess
     import tempfile
     with tempfile.TemporaryDirectory() as d:
@@ -69,7 +67,7 @@ def _post_powershell(body: bytes) -> bytes:
                            capture_output=True, text=True, timeout=120,
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         if r.returncode != 0 or not os.path.exists(dst):
-            raise OSError("PowerShell : " + (r.stderr or r.stdout or "failed").strip()[:300])
+            raise OSError("PowerShell: " + (r.stderr or r.stdout or "failed").strip()[:300])
         with open(dst, "rb") as f:
             return f.read()
 
@@ -83,7 +81,7 @@ def gql(query: str):
             raw = post(body)
             break
         except Exception as e:  # noqa: BLE001
-            errs.append(f"{name} : {e}")
+            errs.append(f"{name}: {e}")
     if raw is None:
         return None, " | ".join(errs)
     try:
@@ -97,15 +95,15 @@ def gql(query: str):
 
 def fetch_tasks(lang: str, mode: str, fields: str):
     data, err = gql(f"{{ tasks(lang: {lang}, gameMode: {mode}) {{ {fields} }} }}")
-    if data is None and mode == "regular":  # vieille API sans gameMode
+    if data is None and mode == "regular":  # old API without gameMode
         data, err = gql(f"{{ tasks(lang: {lang}) {{ {fields} }} }}")
     return (data or {}).get("tasks"), err
 
 
-# --- Plan B : fichiers JSON statiques de tarkov.dev ---------------------------
-# Si l'API GraphQL est en panne, tarkov.dev publie les mêmes données sur
-# json.tarkov.dev (ids + clés de traduction). On les convertit au même format
-# que la réponse de l'API pour que merge_api_tasks() ne voie aucune différence.
+# --- Plan B: tarkov.dev's static JSON files ------------------------------------
+# If the GraphQL API is down, tarkov.dev publishes the same data on
+# json.tarkov.dev (ids + translation keys). We convert them to the same format
+# as the API response so merge_api_tasks() sees no difference.
 JSON_API = os.environ.get("TQ_JSON_API", "https://json.tarkov.dev")
 
 
@@ -120,7 +118,7 @@ def _as_list(x):
 
 
 def fetch_tasks_static(mode: str, lang: str, raw=None):
-    """Retourne (tâches au format API, données brutes) ou (None, erreur)."""
+    """Returns (tasks in API format, raw data) or (None, error)."""
     try:
         if raw is None:
             raw = {
@@ -132,7 +130,7 @@ def fetch_tasks_static(mode: str, lang: str, raw=None):
         for kind in ("tasks", "traders", "maps"):
             tr.update(_get_json(f"{mode}/{kind}_{lang}").get("data") or {})
     except Exception as e:  # noqa: BLE001
-        return None, f"json.tarkov.dev : {e}"
+        return None, f"json.tarkov.dev: {e}"
     t_ = lambda k: tr.get(k, k) if isinstance(k, str) else k  # noqa: E731
 
     def trader(tid):
@@ -164,7 +162,7 @@ def download(log=print) -> bool:
     out = {"fetched": int(time.time()), "source": "tarkov.dev", "modes": {}}
     LAST_ERRORS.clear()
     for mode, label in MODES.items():
-        log(f"{label} quests (English)...")
+        log(f"{label} quests...")
         en, err = fetch_tasks("en", mode, FULL)
         if not en:
             en, err = fetch_tasks("en", mode, FULL_MIN)
@@ -173,20 +171,9 @@ def download(log=print) -> bool:
             en, raw = fetch_tasks_static(mode, "en")
             if not en:
                 log(f"  failed: {err} | {raw}")
-                LAST_ERRORS.append(f"{label} : {err} | {raw}")
+                LAST_ERRORS.append(f"{label}: {err} | {raw}")
                 continue
-            log(f"{label} quests (French, json.tarkov.dev)...")
-            fr, err = fetch_tasks_static(mode, "fr", raw)
-            if not fr:
-                log(f"  French names unavailable ({err}), keeping English")
-            out["modes"][mode] = merge_api_tasks(en, fr)
-            log(f"  {len(out['modes'][mode])} quests")
-            continue
-        log(f"{label} quests (French)...")
-        fr, err = fetch_tasks("fr", mode, LIGHT)
-        if not fr:
-            log(f"  French names unavailable ({err}), keeping English")
-        out["modes"][mode] = merge_api_tasks(en, fr)
+        out["modes"][mode] = merge_api_tasks(en, None)
         log(f"  {len(out['modes'][mode])} quests")
     if not out["modes"]:
         log("Could not download the quests. Check your internet connection and try again.")

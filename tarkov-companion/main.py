@@ -1,7 +1,7 @@
-"""Tarkov Companion : Tarkov Mapper (carte) + Shared Quests (quêtes) dans une seule fenêtre.
+"""Tarkov Companion: Tarkov Mapper (map) + Shared Quests (quests) in a single window.
 
-Lancer :  python main.py          (ou clic droit > Run 'main' dans PyCharm)
-Compiler: build_exe.bat           (crée dist\\TarkovCompanion\\TarkovCompanion.exe)
+Run:     python main.py          (or right-click > Run 'main' in PyCharm)
+Build:   build_exe.bat           (creates dist\\TarkovCompanion\\TarkovCompanion.exe)
 """
 from __future__ import annotations
 
@@ -11,14 +11,20 @@ import sys
 
 APP_NAME = "Tarkov Companion"
 FROZEN = getattr(sys, "frozen", False)
-# Dossier des données : à côté du .exe une fois compilé, sinon à côté de ce fichier.
+# Data folder: next to the .exe once built, otherwise next to this file.
 BASE = os.path.dirname(sys.executable) if FROZEN else os.path.dirname(os.path.abspath(__file__))
 MAPPER_DIR = os.path.join(BASE, "tarkov_mapper")
-QUESTS_DIR = os.path.join(BASE, "quetes")
+QUESTS_DIR = os.path.join(BASE, "quests")
 
-# Chaque partie garde ses propres fichiers (mêmes emplacements en dev et dans le .exe) :
-#   tarkov_mapper/config.json, tarkov_mapper/maps_cache/   (carte)
-#   quetes/config.json, quetes/data/quests.json             (quêtes)
+# Each part keeps its own files (same locations in dev and in the .exe):
+#   tarkov_mapper/config.json, tarkov_mapper/maps_cache/   (map)
+#   quests/config.json, quests/data/quests.json             (quests)
+_OLD_QUESTS_DIR = os.path.join(BASE, "quetes")   # folder name used by older versions
+if os.path.isdir(_OLD_QUESTS_DIR) and not os.path.exists(QUESTS_DIR):
+    try:
+        os.rename(_OLD_QUESTS_DIR, QUESTS_DIR)
+    except OSError:
+        QUESTS_DIR = _OLD_QUESTS_DIR
 for _d in (MAPPER_DIR, QUESTS_DIR):
     try:
         os.makedirs(_d, exist_ok=True)
@@ -108,7 +114,7 @@ class Companion(QWidget):
             bl.addWidget(b, 0, Qt.AlignBottom)
         self.tabs.idClicked.connect(self.show_tab)
         bl.addStretch(1)
-        # Pastille d'état du mapper (screenshots / Tarkov lancé) : visible sur les deux onglets
+        # The mapper's status pill (screenshots / Tarkov running): visible on both tabs
         bl.addWidget(self.map_page.status_pill, 0, Qt.AlignVCenter)
         outer.addWidget(bar)
 
@@ -131,9 +137,9 @@ class Companion(QWidget):
         self.tabs.button(i).setChecked(True)
         self.cfg["tab"] = i
 
-    # ------------------------------------------------------------ fenêtre
+    # ------------------------------------------------------------- window
     def _restore_geometry(self):
-        # 1er lancement : on reprend la position de l'ancien Tarkov Mapper s'il y en avait une
+        # First launch: reuse the old Tarkov Mapper window position if there was one
         g = self.cfg.get("geometry") or self.map_page.cfg.get("geometry")
         if g and len(g) == 4:
             rect = QRect(*g)
@@ -168,7 +174,7 @@ class Companion(QWidget):
 
 
 def startup(w: Companion):
-    """Premier lancement : propose de télécharger ce qui manque (cartes, puis quêtes)."""
+    """First launch: offers to download what is missing (maps, then quests)."""
     if not w.map_page.maps:
         w.show_tab(0)
         mapper.first_run_download(w.map_page)
@@ -179,8 +185,8 @@ def startup(w: Companion):
 
 
 def set_windows_app_id():
-    """Sous Windows, sans ça la barre des tâches regroupe la fenêtre sous python.exe
-    et affiche le logo de Python au lieu de celui de l'application."""
+    """On Windows, without this the taskbar groups the window under python.exe
+    and shows the Python logo instead of the app's."""
     if sys.platform == "win32":
         try:
             import ctypes
@@ -201,7 +207,7 @@ def main():
     w = Companion()
     app.aboutToQuit.connect(w.save_state)
     w.show()
-    if os.environ.get("TC_SELFTEST"):   # vérif. du .exe : écrit ce qui a été chargé puis quitte
+    if os.environ.get("TC_SELFTEST"):   # .exe check: writes what was loaded, then quits
         def selftest():
             mp = w.map_page
             info = {"frozen": FROZEN, "base": BASE, "maps": len(mp.maps), "markers_src": mp.markers_src,
