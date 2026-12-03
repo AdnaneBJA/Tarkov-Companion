@@ -140,7 +140,7 @@ class QuestEvent:
     quest_id: str
     status: str      # ACTIVE / FAILED / DONE
     ts: float        # secondes epoch
-    mode: str = ""   # "regular", "pve" ou "" (inconnu)
+    mode: str = ""   # "regular", "seasonal", "pve" ou "" (inconnu)
 
 
 def _ts(date: str, tm: str) -> float:
@@ -154,7 +154,9 @@ def normalize_mode(raw: str) -> str:
     r = (raw or "").lower()
     if "pve" in r:
         return "pve"
-    if r in ("regular", "pvp", "seasonal"):
+    if "season" in r:          # PvP saisonnier (Tarkov 1.1+) : progression séparée du PvP classique
+        return "seasonal"
+    if r in ("regular", "pvp"):
         return "regular"
     return ""
 

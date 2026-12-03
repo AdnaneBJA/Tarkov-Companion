@@ -73,6 +73,14 @@ class Core(unittest.TestCase):
         self.assertEqual(self.tasks[B].label("fr"), "Checking")  # repli anglais
         self.assertEqual(self.tasks[D].maps_label(), "Woods")
 
+    def test_normalize_mode(self):
+        self.assertEqual(qc.normalize_mode("Pve"), "pve")
+        self.assertEqual(qc.normalize_mode("Regular"), "regular")
+        self.assertEqual(qc.normalize_mode("PvP"), "regular")
+        self.assertEqual(qc.normalize_mode("Seasonal"), "seasonal")
+        self.assertEqual(qc.normalize_mode("RegularSeasonal"), "seasonal")
+        self.assertEqual(qc.normalize_mode("deathmatch"), "")
+
     def test_parse_and_status(self):
         with tempfile.TemporaryDirectory() as d:
             f = os.path.join(d, "log_2026.11.30_19-59-00_1.0")

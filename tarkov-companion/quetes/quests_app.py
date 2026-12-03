@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
     QApplication, QButtonGroup, QCheckBox, QComboBox, QDateEdit, QDialog, QFileDialog, QFrame, QGraphicsScene,
     QGraphicsView, QGridLayout,
     QHBoxLayout, QHeaderView, QLabel, QLayout, QLineEdit, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
-    QSizePolicy, QSpinBox, QSplitter, QStackedWidget, QTextBrowser, QTreeWidget, QTreeWidgetItem,
+    QSizePolicy, QSplitter, QStackedWidget, QTextBrowser, QTreeWidget, QTreeWidgetItem,
     QVBoxLayout, QWidget,
 )
 
@@ -45,9 +45,13 @@ TEXT, MUTED, DIM = "#e8e5d8", "#a3a89b", "#7c8277"
 ACCENT = "#E8B547"
 YELLOW, BLUE, GREEN, RED, GREY = "#E8C547", "#6fb3ff", "#4fd17c", "#e05a4f", "#6b6f66"
 STATUS_COLOR = {qc.ACTIVE: YELLOW, qc.AVAILABLE: BLUE, qc.DONE: GREEN, qc.FAILED: RED, qc.LOCKED: GREY}
-MODE_LABEL = {"regular": "PvP", "pve": "PvE"}
+MODE_LABEL = {"regular": "PvP", "seasonal": "PvP seasonal", "pve": "PvE"}
+MODE_SHORT = {"regular": "PvP", "seasonal": "Seasonal", "pve": "PvE"}   # boutons de la barre latérale
 MODES = list(MODE_LABEL)
-ANY_MAP, MULTI_MAP = "__any__", "__multi__"
+# tarkov.dev ne publie pas de liste à part pour le PvP saisonnier : mêmes quêtes que le PvP,
+# mais une progression séparée (logs, corrections et raid propres au mode).
+QUEST_DATA_MODE = {"seasonal": "regular"}
+ANY_MAP, MULTI_MAP, RAID_GROUP = "__any__", "__multi__", "__raid__"
 
 # Polices livrées avec Windows 10/11 (repli automatique sinon)
 UI_FONT = "Segoe UI"
@@ -105,6 +109,9 @@ QComboBox QAbstractItemView {{ background:{PANEL2}; color:{TEXT}; selection-back
 QCheckBox {{ color:#c8c5b7; spacing:7px; }}
 QCheckBox::indicator {{ width:15px; height:15px; border:1px solid #4a504a; border-radius:3px; background:{PANEL2}; }}
 QCheckBox::indicator:checked {{ background:{ACCENT}; border-color:{ACCENT}; }}
+QTreeWidget::indicator {{ width:15px; height:15px; border:1px solid #5a615a; border-radius:3px; background:{PANEL2}; }}
+QTreeWidget::indicator:hover {{ border-color:{ACCENT}; }}
+QTreeWidget::indicator:checked {{ background:{ACCENT}; border-color:{ACCENT}; }}
 
 QTreeWidget, QTextBrowser#detail {{ background:{PANEL}; border:1px solid {LINE}; border-radius:8px;
                alternate-background-color:#181b19; selection-background-color:#3b3420;
@@ -133,15 +140,17 @@ QToolTip {{ background:{PANEL2}; color:{TEXT}; border:1px solid {LINE}; }}
 
 def load_config() -> dict:
     cfg = {"name": "", "level": 1, "faction": "", "mode": "regular", "lang": "en",
-           "manual": {"regular": {}, "pve": {}}, "since": 0, "logs_dir": "", "friends": [],
-           "view": 0, "kappa": False, "common_available": True, "group_by": 0, "filters": {}}
+           "manual": {m: {} for m in MODES}, "since": 0, "logs_dir": "", "friends": [],
+           "view": 0, "kappa": False, "common_available": True, "group_by": 0, "filters": {},
+           "raid": {m: [] for m in MODES}, "raid_only": False}
     try:
         with open(CONFIG, encoding="utf-8") as f:
             cfg.update(json.load(f))
     except (OSError, ValueError):
         pass
-    cfg.setdefault("manual", {}).setdefault("regular", {})
-    cfg["manual"].setdefault("pve", {})
+    for m in MODES:
+        cfg.setdefault("manual", {}).setdefault(m, {})
+        cfg.setdefault("raid", {}).setdefault(m, [])
     cfg.setdefault("filters", {})
     return cfg
 
@@ -774,7 +783,7 @@ class Main(QWidget):
         self._rerender_timer.timeout.connect(self._do_rerender)
         self._viewer = None
 
-        # Premier lancement : choisir le mode (PvP/PvE) le plus présent dans les logs
+        # Premier lancement : choisir le mode (PvP / saisonnier / PvE) le plus présent dans les logs
         if first_run:
             ev = self.scanner.scan(self.logs_dirs())
             modes = Counter(e.mode for e in ev if e.mode in MODES)
@@ -837,10 +846,12 @@ class Main(QWidget):
         box.setContentsMargins(20, 0, 20, 0)
         box.setSpacing(6)
         box.addWidget(caps("Game mode"))
-        self.mode_seg = Segmented([MODE_LABEL[m] for m in MODES], MODES.index(self.cfg["mode"])
+        self.mode_seg = Segmented([MODE_SHORT[m] for m in MODES], MODES.index(self.cfg["mode"])
                                   if self.cfg["mode"] in MODES else 0)
-        for b in self.mode_seg.group.buttons():
+        for m, b in zip(MODES, self.mode_seg.group.buttons()):
             b.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+            b.setStyleSheet("padding:6px 4px;")   # 3 boutons dans la largeur de la barre
+            b.setToolTip(MODE_LABEL[m])
         self.mode_seg.changed.connect(self._mode_changed)
         box.addWidget(self.mode_seg)
         v.addLayout(box)
@@ -860,51 +871,17 @@ class Main(QWidget):
         self.nav.idClicked.connect(self.go)
         v.addStretch(1)
 
-        # Statistiques
-        stats = QHBoxLayout()
+        # Nombre de quêtes actives
+        stats = QVBoxLayout()
         stats.setContentsMargins(20, 0, 20, 0)
-        self.stat_lbl = {}
-        for key, txt, col in ((qc.ACTIVE, "Active", YELLOW), (qc.AVAILABLE, "Ready", BLUE), (qc.DONE, "Done", GREEN)):
-            col_l = QVBoxLayout()
-            col_l.setSpacing(0)
-            n = label("0", "statnum")
-            n.setStyleSheet(f"color:{col}")
-            col_l.addWidget(n)
-            col_l.addWidget(caps(txt, "statlbl", 1.2))
-            stats.addLayout(col_l)
-            self.stat_lbl[key] = n
+        stats.setSpacing(0)
+        self.active_lbl = label("0", "statnum")
+        self.active_lbl.setStyleSheet(f"color:{YELLOW}")
+        stats.addWidget(self.active_lbl)
+        stats.addWidget(caps("Active quests", "statlbl", 1.2))
         v.addLayout(stats)
         v.addSpacing(16)
         v.addWidget(sep())
-        v.addSpacing(14)
-
-        # Profil
-        prof = QVBoxLayout()
-        prof.setContentsMargins(20, 0, 20, 0)
-        prof.setSpacing(6)
-        prof.addWidget(caps("Operator"))
-        self.name_ed = QLineEdit(self.cfg["name"])
-        self.name_ed.setPlaceholderText("Your nickname")
-        self.name_ed.setToolTip("Shown to your friends in your code")
-        self.name_ed.editingFinished.connect(self._profile_changed)
-        prof.addWidget(self.name_ed)
-        row = QHBoxLayout()
-        row.setSpacing(6)
-        row.addWidget(label("Lvl", "hint"))
-        self.level_sp = QSpinBox()
-        self.level_sp.setFixedWidth(64)
-        self.level_sp.setRange(1, 79)
-        self.level_sp.setValue(int(self.cfg["level"]))
-        self.level_sp.valueChanged.connect(self._profile_changed)
-        row.addWidget(self.level_sp)
-        self.fac_cb = QComboBox()
-        self.fac_cb.addItems(["Any", "USEC", "BEAR"])
-        self.fac_cb.setCurrentText(self.cfg["faction"] or "Any")
-        self.fac_cb.setToolTip("Faction")
-        self.fac_cb.currentIndexChanged.connect(self._profile_changed)
-        row.addWidget(self.fac_cb, 1)
-        prof.addLayout(row)
-        v.addLayout(prof)
         v.addSpacing(12)
         self.logs_dot = label("", "hint")
         self.logs_dot.setContentsMargins(20, 0, 20, 0)
@@ -985,6 +962,17 @@ class Main(QWidget):
 
     def _page_mine(self):
         w, v = self._page("My quests", "mine_sub")
+        head = v.itemAt(0).layout()
+        self.raid_only = QCheckBox("Show this raid only")
+        self.raid_only.setChecked(bool(self.cfg.get("raid_only")))
+        self.raid_only.setToolTip("Hide everything except the quests you ticked for this raid")
+        self.raid_only.toggled.connect(self._raid_only_changed)
+        head.addWidget(self.raid_only, 0, Qt.AlignBottom)
+        head.addSpacing(10)
+        self.raid_clear = QPushButton("Clear raid")
+        self.raid_clear.setToolTip("Untick every quest of this raid")
+        self.raid_clear.clicked.connect(self.clear_raid)
+        head.addWidget(self.raid_clear, 0, Qt.AlignBottom)
         self.mine_fb = FilterBar(self.cfg, "mine", ["Active + ready", "Active", "All"])
         if not self.cfg["filters"].get("mine"):   # reprend les réglages de la v0.1
             self.mine_fb.view.setIndex(int(self.cfg.get("view", 0)))
@@ -995,11 +983,14 @@ class Main(QWidget):
         self.mine_tree.setContextMenuPolicy(Qt.CustomContextMenu)
         self.mine_tree.customContextMenuRequested.connect(self._mine_menu)
         self.mine_tree.currentItemChanged.connect(lambda cur, _p: self.show_detail(cur, self.mine_detail))
+        self.mine_tree.itemChanged.connect(self._mine_item_changed)
+        self._filling = False
         self.mine_detail = self._detail("Select a quest to see its objectives.\n\n"
+                                        "Tick a quest to add it to this raid.\n"
                                         "Right-click a quest to mark it completed, active or to do.")
         v.addWidget(self._splitter(self.mine_tree, self.mine_detail), 1)
-        v.addWidget(label("Right-click a quest to correct it. Marking a quest completed also completes its "
-                          "prerequisites.   ✎ = your manual correction.", "hint"))
+        v.addWidget(label("Tick a quest (or press Space) to add it to this raid: it is pinned at the top.   "
+                          "Right-click to correct a status.   ✎ = your manual correction.", "hint"))
         return w
 
     def _page_common(self):
@@ -1027,10 +1018,17 @@ class Main(QWidget):
         c, cv = card()
         cv.addWidget(caps("Step 1"))
         cv.addWidget(label("Send your code", "h2"))
-        hint = label("It only contains your name, level and active / ready quests. "
+        hint = label("It only contains your name and your quest progress. "
                      "Paste it in Discord; your friend does the same.", "hint")
         hint.setWordWrap(True)
         cv.addWidget(hint)
+        r = QHBoxLayout()
+        r.addWidget(label("Your name", "hint"))
+        self.name_ed = QLineEdit(self.cfg.get("name", ""))
+        self.name_ed.setPlaceholderText("Nickname your friends will see")
+        self.name_ed.editingFinished.connect(self._profile_changed)
+        r.addWidget(self.name_ed, 1)
+        cv.addLayout(r)
         self.code_box = QPlainTextEdit()
         self.code_box.setReadOnly(True)
         self.code_box.setFixedHeight(76)
@@ -1087,11 +1085,11 @@ class Main(QWidget):
         v.addSpacing(6)
         v.addLayout(head)
         self.friends_tree = QTreeWidget()
-        self.friends_tree.setHeaderLabels(["FRIEND", "LEVEL", "MODE", "ACTIVE", "READY", "DONE", "CODE FROM"])
+        self.friends_tree.setHeaderLabels(["FRIEND", "MODE", "ACTIVE", "READY", "DONE", "CODE FROM"])
         self.friends_tree.setRootIsDecorated(False)
         self.friends_tree.setAlternatingRowColors(True)
         self.friends_tree.header().setSectionResizeMode(0, QHeaderView.Stretch)
-        for i in range(1, 7):
+        for i in range(1, 6):
             self.friends_tree.header().setSectionResizeMode(i, QHeaderView.ResizeToContents)
         self.friends_tree.header().setStretchLastSection(False)
         self.friends_tree.header().setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
@@ -1196,11 +1194,25 @@ class Main(QWidget):
 
     @property
     def tasks(self) -> dict[str, qc.Task]:
-        return self.tasks_by_mode.get(self.mode) or self.tasks_by_mode.get("regular") or {}
+        return (self.tasks_by_mode.get(QUEST_DATA_MODE.get(self.mode, self.mode))
+                or self.tasks_by_mode.get("regular") or {})
 
     @property
     def manual(self) -> dict:
         return self.cfg["manual"].setdefault(self.mode, {})
+
+    @property
+    def raid(self) -> list:
+        """Quêtes cochées pour le raid en cours (par mode de jeu, dans l'ordre où elles ont été cochées)."""
+        return self.cfg["raid"].setdefault(self.mode, [])
+
+    def faction(self) -> str:
+        """USEC / BEAR déduit des quêtes de faction vues dans les logs (sinon l'ancien réglage, sinon aucune)."""
+        for qid in self.log_status:
+            t = self.tasks.get(qid)
+            if t and (t.faction or "").upper() in ("USEC", "BEAR"):
+                return t.faction.upper()
+        return self.cfg.get("faction") or ""
 
     def save_config(self):
         try:
@@ -1250,15 +1262,18 @@ class Main(QWidget):
             return
         since = self.cfg.get("since") or 0
         self.log_status = qc.latest_from_events(self.events, self.mode, since)
-        fac = self.cfg.get("faction") or ""
-        self.status = qc.compute_statuses(self.tasks, self.log_status, self.manual,
-                                          level=int(self.cfg.get("level", 1)), faction=fac)
-        self.my_code = qc.encode_code(self.cfg.get("name") or "Me", int(self.cfg.get("level", 1)), fac,
+        fac = self.faction()
+        # Plus de niveau à saisir : une quête est « prête » dès que ses prérequis sont faits.
+        self.status = qc.compute_statuses(self.tasks, self.log_status, self.manual, level=99, faction=fac)
+        self.my_code = qc.encode_code(self.cfg.get("name") or "Me", 0, fac,
                                       self.mode, self.status) if self.tasks else ""
         self.code_box.setPlainText(self.my_code or "(download the quest list in Settings first)")
-        cnt = Counter(self.status.values())
-        for k, lb in self.stat_lbl.items():
-            lb.setText(str(cnt.get(k, 0)))
+        if self.tasks:   # une quête terminée (ou échouée) quitte toute seule la liste du raid
+            keep = [q for q in self.raid if q in self.tasks and self.status.get(q) not in (qc.DONE, qc.FAILED)]
+            if keep != self.raid:
+                self.raid[:] = keep
+                self.save_config()
+        self.active_lbl.setText(str(sum(1 for s in self.status.values() if s == qc.ACTIVE)))
         n_logs = len(self.log_status)
         dot = GREEN if n_logs else (YELLOW if self.events else RED)
         m = MODE_LABEL.get(self.mode)
@@ -1326,12 +1341,37 @@ class Main(QWidget):
             keys = sorted(groups, key=qc.trader_sort_key)
         return [(k, labels[k], groups[k]) for k in keys]
 
+    def _mine_row(self, t: qc.Task, st: str, by_map: bool, lang: str, raid: set) -> QTreeWidgetItem:
+        second = t.trader_label(lang) if by_map else t.maps_label(lang)
+        it = QTreeWidgetItem([t.label(lang), "", second, str(t.min_level or "")])
+        it.setData(0, Qt.UserRole, t.id)
+        it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+        on = t.id in raid
+        it.setCheckState(0, Qt.Checked if on else Qt.Unchecked)
+        it.setToolTip(0, t.label(lang) + ("\nUntick to remove it from this raid" if on else
+                                          "\nTick to add it to this raid"))
+        it.setToolTip(2, t.maps_label(lang))
+        self._status_item(it, 1, st, t.id in self.manual)
+        it.setForeground(2, QBrush(QColor(MUTED)))
+        it.setForeground(3, QBrush(QColor(MUTED)))
+        if on:   # quête du raid : nom en jaune et en gras partout où elle apparaît
+            f = it.font(0)
+            f.setWeight(QFont.DemiBold)
+            it.setFont(0, f)
+            it.setForeground(0, QBrush(QColor(ACCENT)))
+        return it
+
     def fill_mine(self):
         tree = self.mine_tree
         collapsed = self._collapsed(tree)
-        cur = tree.currentItem().data(0, Qt.UserRole) if tree.currentItem() else None
+        cur_it = tree.currentItem()
+        cur = cur_it.data(0, Qt.UserRole) if cur_it else None
+        cur_g = cur_it.parent().data(0, Qt.UserRole + 1) if cur_it and cur_it.parent() else None
+        scroll = tree.verticalScrollBar().value()
+        self._filling = True
         tree.clear()
         if not self.tasks:
+            self._filling = False
             self.mine_sub.setText("")
             self.mine_detail.setHtml(self._empty("No quest list yet",
                                                  "Go to <b>Settings</b> and click “Update from tarkov.dev”."))
@@ -1345,28 +1385,70 @@ class Main(QWidget):
         by_map = fb.group.index() == 1
         tree.setHeaderLabels(["QUEST", "STATUS", "TRADER" if by_map else "MAP", "LVL"])
         order = {qc.ACTIVE: 0, qc.AVAILABLE: 1, qc.FAILED: 2, qc.LOCKED: 3, qc.DONE: 4}
-        sel = None
-        for key, lab, lst in self._group(rows, by_map, lang, fb.maps.value):
-            na = sum(1 for _t, s in lst if s == qc.ACTIVE)
-            nv = sum(1 for _t, s in lst if s == qc.AVAILABLE)
-            g = self._group_item(tree, key, lab, f"{na} active · {nv} ready", collapsed)
-            for t, st in sorted(lst, key=lambda x: (order.get(x[1], 9), x[0].min_level, x[0].label(lang))):
-                second = t.trader_label(lang) if by_map else t.maps_label(lang)
-                it = QTreeWidgetItem([t.label(lang), "", second, str(t.min_level or "")])
-                it.setData(0, Qt.UserRole, t.id)
-                it.setToolTip(0, t.label(lang))
-                it.setToolTip(2, t.maps_label(lang))
-                self._status_item(it, 1, st, t.id in self.manual)
-                it.setForeground(2, QBrush(QColor(MUTED)))
-                it.setForeground(3, QBrush(QColor(MUTED)))
-                g.addChild(it)
-                if t.id == cur:
+        raid_ids = [q for q in self.raid if q in self.tasks]
+        raid = set(raid_ids)
+        sel, sel_any = None, None
+
+        def add(g, key, t, st):
+            nonlocal sel, sel_any
+            it = self._mine_row(t, st, by_map, lang, raid)
+            g.addChild(it)
+            if t.id == cur:
+                sel_any = sel_any or it
+                if key == cur_g:
                     sel = it
-        self.mine_sub.setText(f"{len(rows)} shown  ·  {MODE_LABEL.get(self.mode)}")
-        if sel:
-            tree.setCurrentItem(sel)
-        elif tree.topLevelItemCount() == 0:
+
+        # « Ce raid » : toujours en haut, quels que soient les filtres
+        n = len(raid_ids)
+        g = self._group_item(tree, RAID_GROUP, "★  This raid",
+                             f"{n} quest{'' if n == 1 else 's'}" if n else "tick quests below to plan your raid",
+                             collapsed)
+        for qid in raid_ids:
+            add(g, RAID_GROUP, self.tasks[qid], self.status.get(qid, qc.LOCKED))
+        if not self.raid_only.isChecked():
+            for key, lab, lst in self._group(rows, by_map, lang, fb.maps.value):
+                na = sum(1 for _t, s in lst if s == qc.ACTIVE)
+                g = self._group_item(tree, key, lab, f"{na} active", collapsed)
+                for t, st in sorted(lst, key=lambda x: (order.get(x[1], 9), x[0].min_level, x[0].label(lang))):
+                    add(g, key, t, st)
+        self._filling = False
+        shown = n if self.raid_only.isChecked() else len(rows)
+        self.mine_sub.setText(f"{shown} shown  ·  {MODE_LABEL.get(self.mode)}")
+        self.raid_clear.setEnabled(bool(n))
+        tree.verticalScrollBar().setValue(scroll)
+        if sel or sel_any:
+            tree.setCurrentItem(sel or sel_any)
+        elif n == 0 and not rows:
             self.mine_detail.setHtml(self._empty("Nothing here", "No quests match these filters."))
+
+    # ------------------------------------------------------- Ce raid
+    def _mine_item_changed(self, it: QTreeWidgetItem, col: int):
+        qid = it.data(0, Qt.UserRole)
+        if self._filling or col != 0 or not qid:
+            return
+        on = it.checkState(0) == Qt.Checked
+        if on != (qid in self.raid):
+            # reconstruit la liste après le signal (l'élément coché est supprimé par fill_mine)
+            QTimer.singleShot(0, lambda: self.set_raid(qid, on))
+
+    def set_raid(self, qid: str, on: bool):
+        r = self.raid
+        if on and qid not in r:
+            r.append(qid)
+        elif not on and qid in r:
+            r.remove(qid)
+        self.save_config()
+        self.fill_mine()
+
+    def clear_raid(self):
+        self.raid.clear()
+        self.save_config()
+        self.fill_mine()
+
+    def _raid_only_changed(self, on: bool):
+        self.cfg["raid_only"] = bool(on)
+        self.save_config()
+        self.fill_mine()
 
     def _mine_menu(self, pos):
         it = self.mine_tree.itemAt(pos)
@@ -1374,6 +1456,11 @@ class Main(QWidget):
         if not qid:
             return
         m = QMenu(self)
+        on = qid in self.raid
+        a = QAction("☆  Remove from this raid" if on else "★  Add to this raid", m)
+        a.triggered.connect(lambda: self.set_raid(qid, not on))
+        m.addAction(a)
+        m.addSeparator()
         acts = [("✔  Mark completed (and its prerequisites)", qc.MANUAL_DONE),
                 ("▶  Mark active", qc.MANUAL_ACTIVE),
                 ("↺  Reset to to-do", qc.MANUAL_TODO)]
@@ -1440,6 +1527,8 @@ class Main(QWidget):
             src = "computed from prerequisites"
         pills = [self._pill(t.trader_label(lang), TEXT), self._pill(t.maps_label(lang), TEXT),
                  self._pill(f"Level {t.min_level or 1}")]
+        if qid in self.raid:
+            pills.insert(0, self._pill("★ This raid", ACCENT))
         if t.kappa:
             pills.append(self._pill("Kappa", ACCENT))
         if t.lightkeeper:
@@ -1652,14 +1741,14 @@ class Main(QWidget):
         self.friends_tree.blockSignals(True)
         self.friends_tree.clear()
         for i, (fcfg, f) in enumerate(self.friends):
-            it = QTreeWidgetItem([f.name, str(f.level), MODE_LABEL.get(f.mode, f.mode), str(len(f.active)),
+            it = QTreeWidgetItem([f.name, MODE_LABEL.get(f.mode, f.mode), str(len(f.active)),
                                   str(len(f.available)), str(f.done_count), fmt_date(f.created)])
             it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
             it.setCheckState(0, Qt.Checked if fcfg.get("on", True) else Qt.Unchecked)
             it.setData(0, Qt.UserRole, i)
-            it.setForeground(3, QBrush(QColor(YELLOW)))
-            it.setForeground(4, QBrush(QColor(BLUE)))
-            it.setForeground(5, QBrush(QColor(GREEN)))
+            it.setForeground(2, QBrush(QColor(YELLOW)))
+            it.setForeground(3, QBrush(QColor(BLUE)))
+            it.setForeground(4, QBrush(QColor(GREEN)))
             self.friends_tree.addTopLevelItem(it)
         self.friends_tree.blockSignals(False)
         n = len(self.friends)
@@ -1688,8 +1777,8 @@ class Main(QWidget):
         if f.mode != self.mode:
             QMessageBox.information(self, "Different mode",
                                     f"{f.name}'s code is for {MODE_LABEL.get(f.mode, f.mode)}, "
-                                    f"you are on {MODE_LABEL.get(self.mode)}. PvP and PvE progress "
-                                    "are separate: switch modes to compare the same one.")
+                                    f"you are on {MODE_LABEL.get(self.mode)}. Each game mode has its own "
+                                    "progress: switch modes to compare the same one.")
         self.fill_common()
         self.go(1)
 
@@ -1769,7 +1858,7 @@ class Main(QWidget):
         n_all_active = sum(1 for _t, sts in rows if all(s == qc.ACTIVE for s in sts))
         warn = ""
         if len({f.mode for f in players}) > 1:
-            warn += f"<br><span style='color:{RED}'>Warning: you are not all on the same mode (PvP/PvE).</span>"
+            warn += f"<br><span style='color:{RED}'>Warning: you are not all on the same game mode.</span>"
         stale = [f.name for _c, f in friends if f.created and time.time() - f.created > 3 * 86400]
         if stale:
             warn += (f"<br><span style='color:{YELLOW}'>The code from {esc(', '.join(stale))} is more than "
@@ -1798,9 +1887,6 @@ class Main(QWidget):
     # --------------------------------------------------------- Settings
     def _profile_changed(self):
         self.cfg["name"] = self.name_ed.text().strip()
-        self.cfg["level"] = self.level_sp.value()
-        fac = self.fac_cb.currentText()
-        self.cfg["faction"] = fac if fac in ("USEC", "BEAR") else ""
         self.save_config()
         self.recompute()
 
