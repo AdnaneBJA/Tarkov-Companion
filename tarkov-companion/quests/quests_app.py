@@ -702,10 +702,23 @@ class FilterBar(QWidget):
         return [st[old_key]] if st.get(old_key) else []     # older versions: a single chip
 
     def _chip_clicked(self, bar: ChipBar, group: int):
-        # picking a map shows one group per picked map (in pick order); same for traders
-        if bar.added:
+        # The filter picked first gives the group headers: pick Prapor then Customs and the list
+        # stays grouped by trader (Customs only narrows it down), and the other way round.
+        other = self.maps if bar is self.traders else self.traders
+        if bar.added and not other.values:
             self.group.setIndex(group)
+        elif not bar.values and other.values:
+            self.group.setIndex(1 - group)    # the first filter was cleared: the other one leads
         self._save()
+
+    def pick_rank(self, t: qc.Task, by_map: bool) -> int:
+        """Inside a group: quests of the first picked map (or trader) first, then the next one..."""
+        if by_map:
+            vals = self.traders.values
+            return vals.index(t.trader) if t.trader in vals else len(vals)
+        vals = self.maps.values
+        ms = {m["en"] for m in task_maps(t)}
+        return min((i for i, k in enumerate(vals) if k in ms or (k == ANY_MAP and not ms)), default=len(vals))
 
     def _save(self, *_):
         self.cfg["filters"][self.key] = {
@@ -749,7 +762,8 @@ class FilterBar(QWidget):
                     mcount[ANY_MAP] += 1
         n_tr = sum(1 for _t, _p, ms in base if ok_mp(ms))
         n_mp = sum(1 for t, _p, _ms in base if ok_tr(t))
-        self.traders.set_items([(k, tlab[k], tcount[k]) for k in sorted(tcount, key=qc.trader_sort_key)], n_tr)
+        tkeys = sorted(set(tcount) | set(self.traders.values), key=qc.trader_sort_key)   # picked: keep its place
+        self.traders.set_items([(k, tlab.get(k) or self.traders._labels.get(k, k), tcount[k]) for k in tkeys], n_tr)
         mk = sorted((k for k in mcount if k != ANY_MAP), key=lambda k: (-mcount[k], mlab[k]))
         if mcount[ANY_MAP]:
             mk.append(ANY_MAP)
@@ -1351,7 +1365,12 @@ class Main(QWidget):
                 labels.setdefault(key, self._group_label(key, t, by_map, lang))
                 groups.setdefault(key, []).append((t, p))
         if picked:
-            keys = [k for k in picked if k in groups] + [k for k in groups if k not in picked]
+            bar = fb.maps if by_map else fb.traders
+            for k in picked:      # a picked trader / map with no quest left still shows its header
+                if k not in groups:
+                    groups[k] = []
+                    labels[k] = "Anywhere" if k == ANY_MAP else bar._labels.get(k, k)
+            keys = list(picked) + [k for k in groups if k not in picked]
         elif by_map:
             keys = sorted(groups, key=lambda k: (k in (ANY_MAP, MULTI_MAP), k == ANY_MAP,
                                                  -len(groups[k]), labels[k]))
@@ -1426,7 +1445,8 @@ class Main(QWidget):
             for key, lab, lst in self._group(rows, by_map, lang, fb):
                 na = sum(1 for _t, s in lst if s == qc.ACTIVE)
                 g = self._group_item(tree, key, lab, f"{na} active", collapsed)
-                for t, st in sorted(lst, key=lambda x: (order.get(x[1], 9), x[0].min_level, x[0].label(lang))):
+                for t, st in sorted(lst, key=lambda x: (order.get(x[1], 9), fb.pick_rank(x[0], by_map),
+                                                        x[0].min_level, x[0].label(lang))):
                     add(g, key, t, st)
         self._filling = False
         shown = n if self.raid_only.isChecked() else len(rows)
