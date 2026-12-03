@@ -76,6 +76,18 @@ class Core(unittest.TestCase):
         en_only = qc.load_tasks(qc.merge_api_tasks(EN, None))  # what setup_quests now downloads
         self.assertEqual(en_only[A].label(), "Debut")
 
+    def test_map_variants_merged(self):
+        gz = {"en": "Ground Zero", "fr": "Ground Zero"}
+        t = qc.load_tasks([{
+            "id": "x", "name": {"en": "Delivery"}, "trader": "prapor", "trader_name": {"en": "Prapor"},
+            "map": None, "objectives": [
+                {"desc": {"en": "Plant"}, "maps": [{"en": "Factory"}, {"en": "Night Factory"}]},
+                {"desc": {"en": "Find"}, "maps": [gz, {"en": "Ground Zero 21+"}, {"en": "Customs"}]}]}])["x"]
+        self.assertEqual(t.maps_label(), "Factory, Ground Zero, Customs")
+        t2 = qc.load_tasks([{"id": "y", "name": {"en": "First"}, "trader": "therapist", "trader_name": {"en": "T"},
+                             "map": {"en": "Ground Zero 21+"}, "objectives": []}])["y"]
+        self.assertEqual(t2.map["en"], "Ground Zero")
+
     def test_normalize_mode(self):
         self.assertEqual(qc.normalize_mode("Pve"), "pve")
         self.assertEqual(qc.normalize_mode("Regular"), "regular")

@@ -697,9 +697,14 @@ class FilterBar(QWidget):
     @staticmethod
     def _picked(st: dict, key: str, old_key: str) -> list[str]:
         vals = st.get(key)
-        if isinstance(vals, list):
-            return [x for x in vals if isinstance(x, str) and x]
-        return [st[old_key]] if st.get(old_key) else []     # older versions: a single chip
+        if not isinstance(vals, list):
+            vals = [st[old_key]] if st.get(old_key) else []     # older versions: a single chip
+        out = []
+        for x in vals:
+            x = qc.MAP_ALIASES.get(x, x) if isinstance(x, str) else ""   # "Night Factory" -> "Factory"
+            if x and x not in out:
+                out.append(x)
+        return out
 
     def _chip_clicked(self, bar: ChipBar, group: int):
         # The filter picked first gives the group headers: pick Prapor then Customs and the list

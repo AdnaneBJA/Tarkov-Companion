@@ -111,15 +111,43 @@ def merge_api_tasks(tasks_en: list, tasks_fr: Optional[list]) -> list[dict]:
     return out
 
 
+# tarkov.dev lists some variants of a map as separate maps: for quests they are the same place
+MAP_ALIASES = {
+    "Night Factory": "Factory",            # Factory played at night
+    "Ground Zero 21+": "Ground Zero",      # Ground Zero for level 21 and above
+    "Ground Zero Tutorial": "Ground Zero",
+}
+
+
+def _same_map(m: Optional[dict]) -> Optional[dict]:
+    if not m or m.get("en") not in MAP_ALIASES:
+        return m
+    name = MAP_ALIASES[m["en"]]
+    return {"en": name, "fr": name}
+
+
+def _merge_map_variants(objectives: list) -> list:
+    out = []
+    for o in objectives:
+        maps, seen = [], set()
+        for m in o.get("maps") or []:
+            m = _same_map(m)
+            if m and m.get("en") not in seen:
+                seen.add(m.get("en"))
+                maps.append(m)
+        out.append({**o, "maps": maps})
+    return out
+
+
 def load_tasks(compact: list[dict]) -> dict[str, Task]:
     tasks = {}
     for d in compact:
         tasks[d["id"]] = Task(
             id=d["id"], name=d["name"], trader=d["trader"], trader_name=d["trader_name"],
-            map=d.get("map"), min_level=d.get("min_level", 0), kappa=d.get("kappa", False),
+            map=_same_map(d.get("map")), min_level=d.get("min_level", 0), kappa=d.get("kappa", False),
             lightkeeper=d.get("lightkeeper", False), faction=d.get("faction", "Any"),
             reqs=[(r[0], set(r[1])) for r in d.get("reqs", [])],
-            objectives=d.get("objectives", []), wiki=d.get("wiki", ""))
+            objectives=_merge_map_variants(d.get("objectives", [])), wiki=d.get("wiki", ""))
     return tasks
 
 
