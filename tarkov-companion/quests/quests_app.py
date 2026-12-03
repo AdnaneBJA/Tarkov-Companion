@@ -769,6 +769,7 @@ class Main(QWidget):
         self.guides: dict[str, dict] = {}          # wiki guides already loaded (quest id -> guide)
         self.guide_errors: dict[str, str] = {}
         self.partial_guides: dict[str, dict] = {}   # guides being downloaded (shown as they arrive)
+        wiki_guides.drop_stale_guides()   # empty guides from older versions: download again
         self.loader = GuideLoader()
         self.loader.sig.page.connect(self._guide_page)
         self.loader.sig.image.connect(self._guide_image)

@@ -78,15 +78,28 @@ def _attrs(tag: str) -> dict:
     return {k: _html.unescape(v) for k, v in re.findall(r'([\w-]+)="([^"]*)"', tag)}
 
 
+def _sections(page_html: str, name: str) -> str:
+    """The HTML between each <h2> heading called `name` and the next <h2> heading.
+    A page can have the same heading twice (ids Guide and Guide_2): all are kept."""
+    parts = []
+    for m in re.finditer(rf'<h2[^>]*>\s*<span class="mw-headline" id="{name}(?:_\d+)?"', page_html):
+        start = page_html.find("</h2>", m.end())
+        start = start + 5 if start > 0 else m.end()
+        end = page_html.find("<h2", start)
+        parts.append(page_html[start: end if end > 0 else len(page_html)])
+    return "\n".join(parts)
+
+
 def guide_section(page_html: str) -> str:
-    """The HTML between the "Guide" heading and the next <h2> heading."""
-    m = re.search(r'<h2[^>]*>\s*<span class="mw-headline" id="Guide"', page_html)
-    if not m:
-        return ""
-    start = page_html.find("</h2>", m.end())
-    start = start + 5 if start > 0 else m.end()
-    end = page_html.find("<h2", start)
-    return page_html[start: end if end > 0 else len(page_html)]
+    """The "Guide" section(s). On some pages the first "Guide" heading only holds the
+    quest items table and the pictures are under a second one.
+    If the "Requirements" section has pictures (how to unlock the quest, e.g. Stick to It),
+    it comes first under its own subheading."""
+    guide = _sections(page_html, "Guide")
+    req = _sections(page_html, "Requirements")
+    if "mw-file-description" not in req:
+        return guide
+    return "<h3>How to unlock this quest</h3>" + req + ("<h3>Guide</h3>" + guide if guide.strip() else "")
 
 
 def parse_guide(section: str) -> dict:
@@ -175,8 +188,33 @@ def _download_image(url: str) -> str:
 
 
 # --- Cache ------------------------------------------------------------------------------
+FORMAT = 2   # 2: reads every "Guide" section (older empty guides may have missed pictures)
+
+
 def guide_path(qid: str) -> str:
     return os.path.join(GUIDES_DIR, f"{qid}.json")
+
+
+def drop_stale_guides():
+    """Deletes empty guides saved by older versions, once, so they are downloaded again."""
+    mark = os.path.join(GUIDES_DIR, f".format{FORMAT}")
+    if not os.path.isdir(GUIDES_DIR) or os.path.exists(mark):
+        return
+    for name in os.listdir(GUIDES_DIR):
+        if not name.endswith(".json"):
+            continue
+        p = os.path.join(GUIDES_DIR, name)
+        try:
+            with open(p, encoding="utf-8") as f:
+                g = json.load(f)
+            if g.get("format", 1) < FORMAT and not g.get("blocks") and not g.get("images"):
+                os.remove(p)
+        except (OSError, ValueError, AttributeError):
+            pass
+    try:
+        open(mark, "w").close()
+    except OSError:
+        pass
 
 
 def is_cached(qid: str) -> bool:
@@ -227,7 +265,7 @@ def fetch_guide(qid: str, wiki_url: str, on_page=None, on_image=None) -> dict:
                 on_image(i, os.path.join(IMG_DIR, name))
     if g["images"] and all(im.get("error") for im in g["images"]):
         raise OSError("could not download the images: " + g["images"][0]["error"])
-    out = {"fetched": time.time(), **g}
+    out = {"fetched": time.time(), "format": FORMAT, **g}
     tmp = f"{guide_path(qid)}.{threading.get_ident()}.tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(out, f, ensure_ascii=False, indent=1)

@@ -39,6 +39,29 @@ class TestParseGuide(unittest.TestCase):
         self.assertEqual(wg.guide_section("<h2><span class='mw-headline' id='Rewards'>R</span></h2>"), "")
         self.assertEqual(wg.parse_guide(""), {"blocks": [], "images": []})
 
+    def test_second_guide_heading(self):
+        # From Hand to Hand: the first "Guide" only holds the items table, the pictures are under "Guide_2"
+        page = ('<h2><span class="mw-headline" id="Guide">Guide</span></h2><table><tr><td>items</td></tr></table>'
+                '<h2><span class="mw-headline" id="Guide_2">Guide</span></h2><p>Lab in the containers.</p>'
+                f'<a href="{IMG.format("Lab")}" class="mw-file-description image" title="Lab"><img src="s"/></a>'
+                '<h2><span class="mw-headline" id="See_also">See also</span></h2><p>no</p>')
+        g = wg.parse_guide(wg.guide_section(page))
+        self.assertEqual(g["blocks"], [["p", "Lab in the containers."], ["img", 0]])
+
+    def test_requirements_with_pictures(self):
+        # Stick to It: no Guide section, the unlock pictures are under "Requirements"
+        req = ('<h2><span class="mw-headline" id="Requirements">Requirements</span></h2><p>Use the intercom.</p>'
+               f'<a href="{IMG.format("Intercom")}" class="mw-file-description image" title="Intercom"><img src="s"/></a>'
+               '<h2><span class="mw-headline" id="Objectives">Objectives</span></h2>')
+        g = wg.parse_guide(wg.guide_section(req))
+        self.assertEqual(g["blocks"], [["h", "How to unlock this quest"], ["p", "Use the intercom."], ["img", 0]])
+        g = wg.parse_guide(wg.guide_section(req + PAGE))
+        self.assertEqual(g["blocks"][:4], [["h", "How to unlock this quest"], ["p", "Use the intercom."],
+                                           ["img", 0], ["h", "Guide"]])
+        # text-only requirements ("reach level 10") are left out
+        text_only = '<h2><span class="mw-headline" id="Requirements">R</span></h2><p>Level 10</p><h2>'
+        self.assertEqual(wg.parse_guide(wg.guide_section(text_only))["blocks"], [])
+
     def test_helpers(self):
         self.assertEqual(wg.page_from_url("https://escapefromtarkov.fandom.com/wiki/Gunsmith_-_Part_1"),
                          "Gunsmith_-_Part_1")
