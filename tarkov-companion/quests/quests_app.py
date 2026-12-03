@@ -568,7 +568,8 @@ class Segmented(QWidget):
 
 
 class ChipBar(QWidget):
-    """Row of clickable chips: "All" + one chip per trader / map, with the number of quests."""
+    """Row of clickable chips: "All" + one chip per trader / map, with the number of quests.
+    Several chips can be picked; they are kept in the order they were picked."""
     changed = Signal()
 
     def __init__(self, title: str):
@@ -585,17 +586,18 @@ class ChipBar(QWidget):
         self.flow = FlowLayout(self.box, 6)
         h.addWidget(self.box, 1)
         self.group = QButtonGroup(self)
-        self.group.setExclusive(True)
+        self.group.setExclusive(False)
         self.group.idClicked.connect(self._clicked)
         self._keys: list[str] = []
         self._labels: dict[str, str] = {}
         self._sig = None
-        self.value = ""
+        self.values: list[str] = []
+        self.added = False          # last click picked a chip (rather than removed one)
 
     def set_items(self, items: list[tuple[str, str, int]], total: int):
-        if self.value and self.value not in {k for k, _l, _n in items}:
-            items = items + [(self.value, self._labels.get(self.value, self.value), 0)]
-        sig = (self.value, total, tuple(items))
+        known = {k for k, _l, _n in items}
+        items = items + [(k, self._labels.get(k, k), 0) for k in self.values if k not in known]
+        sig = (tuple(self.values), total, tuple(items))
         if sig == self._sig:
             return
         self._sig = sig
@@ -615,7 +617,9 @@ class ChipBar(QWidget):
             b.setObjectName("chip")
             b.setCheckable(True)
             b.setCursor(Qt.PointingHandCursor)
-            b.setChecked(k == self.value)
+            b.setChecked(k in self.values if k else not self.values)
+            if k and len(self.values) > 1 and k in self.values:
+                b.setToolTip(f"Shown in position {self.values.index(k) + 1}. Click again to remove it.")
             self.group.addButton(b, i)
             self.flow.addWidget(b)
             self._keys.append(k)
@@ -623,15 +627,22 @@ class ChipBar(QWidget):
 
     def _clicked(self, i: int):
         k = self._keys[i] if i < len(self._keys) else ""
-        self.value = "" if k == self.value else k   # clicking a chip again = back to "All"
+        self.added = bool(k) and k not in self.values
+        if not k:
+            self.values = []                  # "All"
+        elif k in self.values:
+            self.values.remove(k)             # clicking a picked chip again removes it
+        else:
+            self.values.append(k)
+        self._sig = None                      # redraw the checked states
         self.changed.emit()
 
 
 class FilterBar(QWidget):
-    """Search + view + Kappa + grouping + Trader / Map chips. Remembers its settings."""
+    """Search + Kappa + grouping + Trader / Map chips (several can be picked). Remembers its settings."""
     changed = Signal()
 
-    def __init__(self, cfg: dict, key: str, view_items=None, extra: str = ""):
+    def __init__(self, cfg: dict, key: str, extra: str = ""):
         super().__init__()
         self.cfg, self.key = cfg, key
         st = cfg["filters"].get(key) or {}
@@ -647,11 +658,6 @@ class FilterBar(QWidget):
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(lambda _text: self.changed.emit())
         row.addWidget(self.search, 1)
-        self.view = None
-        if view_items:
-            self.view = Segmented(view_items, int(st.get("view", 0)))
-            self.view.changed.connect(self._save)
-            row.addWidget(self.view)
         row.addSpacing(6)
         row.addWidget(caps("Group by"))
         self.group = Segmented(["Trader", "Map"], int(st.get("group", 0)))
@@ -663,6 +669,11 @@ class FilterBar(QWidget):
         row.setSpacing(18)
         self.kappa = QCheckBox("Kappa only")
         self.kappa.setChecked(bool(st.get("kappa")))
+        self.kappa.setToolTip(
+            "Quests needed for the Kappa container (the Collector quest), as listed by tarkov.dev.\n"
+            "Since patch 1.1 Collector needs level 40, loyalty level 4 with every trader, Fence\n"
+            "reputation 3 and only a few quest chains (Chemical, Sew it Good, The Tarkov Shooter,\n"
+            "Shooter Born in Heaven): most side quests are no longer required.")
         self.kappa.toggled.connect(self._save)
         row.addWidget(self.kappa)
         self.extra = None
@@ -671,27 +682,36 @@ class FilterBar(QWidget):
             self.extra.setChecked(bool(st.get("extra", True)))
             self.extra.toggled.connect(self._save)
             row.addWidget(self.extra)
-        self.anywhere = QCheckBox("When a map is picked, also show quests doable anywhere")
-        self.anywhere.setChecked(bool(st.get("anywhere", True)))
-        self.anywhere.toggled.connect(self._save)
-        row.addWidget(self.anywhere)
         row.addStretch(1)
         v.addLayout(row)
 
         self.traders = ChipBar("Trader")
-        self.traders.value = st.get("trader", "")
-        self.traders.changed.connect(self._save)
+        self.traders.values = self._picked(st, "traders", "trader")
+        self.traders.changed.connect(lambda: self._chip_clicked(self.traders, 0))
         v.addWidget(self.traders)
         self.maps = ChipBar("Map")
-        self.maps.value = st.get("map", "")
-        self.maps.changed.connect(self._save)
+        self.maps.values = self._picked(st, "maps", "map")
+        self.maps.changed.connect(lambda: self._chip_clicked(self.maps, 1))
         v.addWidget(self.maps)
+
+    @staticmethod
+    def _picked(st: dict, key: str, old_key: str) -> list[str]:
+        vals = st.get(key)
+        if isinstance(vals, list):
+            return [x for x in vals if isinstance(x, str) and x]
+        return [st[old_key]] if st.get(old_key) else []     # older versions: a single chip
+
+    def _chip_clicked(self, bar: ChipBar, group: int):
+        # picking a map shows one group per picked map (in pick order); same for traders
+        if bar.added:
+            self.group.setIndex(group)
+        self._save()
 
     def _save(self, *_):
         self.cfg["filters"][self.key] = {
-            "view": self.view.index() if self.view else 0, "group": self.group.index(),
-            "kappa": self.kappa.isChecked(), "extra": self.extra.isChecked() if self.extra else True,
-            "anywhere": self.anywhere.isChecked(), "trader": self.traders.value, "map": self.maps.value}
+            "group": self.group.index(), "kappa": self.kappa.isChecked(),
+            "extra": self.extra.isChecked() if self.extra else True,
+            "traders": list(self.traders.values), "maps": list(self.maps.values)}
         self.changed.emit()
 
     def apply(self, pairs: list, lang: str) -> list:
@@ -705,17 +725,15 @@ class FilterBar(QWidget):
                     and q not in t.trader_label(lang).lower():
                 continue
             base.append((t, p, {m["en"] for m in task_maps(t)}))
-        tr, mp, anyw = self.traders.value, self.maps.value, self.anywhere.isChecked()
+        tr, mp = set(self.traders.values), set(self.maps.values)
 
         def ok_tr(t):
-            return not tr or t.trader == tr
+            return not tr or t.trader in tr
 
         def ok_mp(ms):
             if not mp:
                 return True
-            if mp == ANY_MAP:
-                return not ms
-            return mp in ms or (anyw and not ms)
+            return bool(ms & mp) if ms else ANY_MAP in mp
 
         tcount, tlab = Counter(), {}
         mcount, mlab = Counter(), {ANY_MAP: "Anywhere"}
@@ -974,9 +992,8 @@ class Main(QWidget):
         self.raid_clear.setToolTip("Untick every quest of this raid")
         self.raid_clear.clicked.connect(self.clear_raid)
         head.addWidget(self.raid_clear, 0, Qt.AlignBottom)
-        self.mine_fb = FilterBar(self.cfg, "mine", ["Active + ready", "Active", "All"])
+        self.mine_fb = FilterBar(self.cfg, "mine")
         if not self.cfg["filters"].get("mine"):   # carry over the v0.1 settings
-            self.mine_fb.view.setIndex(int(self.cfg.get("view", 0)))
             self.mine_fb.kappa.setChecked(bool(self.cfg.get("kappa")))
         self.mine_fb.changed.connect(self._filters_changed)
         v.addWidget(self.mine_fb)
@@ -1318,17 +1335,24 @@ class Main(QWidget):
                 return m.get(lang) or key
         return key
 
-    def _group(self, pairs, by_map: bool, lang: str, picked: str = ""):
+    def _group(self, pairs, by_map: bool, lang: str, fb: "FilterBar"):
+        """[(key, label, [(quest, x)])]. Picked maps (or traders) give one group each, in the
+        order they were picked; a quest on two picked maps is listed under both."""
+        picked = fb.maps.values if by_map else fb.traders.values
         groups: dict[str, list] = {}
         labels: dict[str, str] = {}
         for t, p in pairs:
-            if by_map and picked and picked != ANY_MAP and picked in {m["en"] for m in task_maps(t)}:
-                key = picked          # map picked: all its quests in a single group
+            if by_map and picked:
+                ms = {m["en"] for m in task_maps(t)}
+                keys = [k for k in picked if k in ms or (k == ANY_MAP and not ms)] or [map_group(t)]
             else:
-                key = map_group(t) if by_map else t.trader
-            labels.setdefault(key, self._group_label(key, t, by_map, lang))
-            groups.setdefault(key, []).append((t, p))
-        if by_map:
+                keys = [map_group(t) if by_map else t.trader]
+            for key in keys:
+                labels.setdefault(key, self._group_label(key, t, by_map, lang))
+                groups.setdefault(key, []).append((t, p))
+        if picked:
+            keys = [k for k in picked if k in groups] + [k for k in groups if k not in picked]
+        elif by_map:
             keys = sorted(groups, key=lambda k: (k in (ANY_MAP, MULTI_MAP), k == ANY_MAP,
                                                  -len(groups[k]), labels[k]))
         else:
@@ -1371,10 +1395,9 @@ class Main(QWidget):
                                                  "Go to <b>Settings</b> and click “Update from tarkov.dev”."))
             return
         fb = self.mine_fb
-        allowed = {0: {qc.ACTIVE, qc.AVAILABLE}, 1: {qc.ACTIVE}}.get(fb.view.index())
         lang = self.lang
         pairs = [(t, self.status.get(t.id, qc.LOCKED)) for t in self.tasks.values()]
-        pairs = [(t, s) for t, s in pairs if not allowed or s in allowed]
+        pairs = [(t, s) for t, s in pairs if s == qc.ACTIVE]          # only the active quests
         rows = fb.apply(pairs, lang)
         by_map = fb.group.index() == 1
         tree.setHeaderLabels(["QUEST", "STATUS", "TRADER" if by_map else "MAP", "LVL"])
@@ -1400,7 +1423,7 @@ class Main(QWidget):
         for qid in raid_ids:
             add(g, RAID_GROUP, self.tasks[qid], self.status.get(qid, qc.LOCKED))
         if not self.raid_only.isChecked():
-            for key, lab, lst in self._group(rows, by_map, lang, fb.maps.value):
+            for key, lab, lst in self._group(rows, by_map, lang, fb):
                 na = sum(1 for _t, s in lst if s == qc.ACTIVE)
                 g = self._group_item(tree, key, lab, f"{na} active", collapsed)
                 for t, st in sorted(lst, key=lambda x: (order.get(x[1], 9), x[0].min_level, x[0].label(lang))):
@@ -1861,7 +1884,7 @@ class Main(QWidget):
             f"<b style='color:{ACCENT}'>{len(rows)}</b> quests in common with <b>{esc(', '.join(names[1:]))}</b>"
             f"  —  <b style='color:{YELLOW}'>{n_all_active}</b> already active for everyone.{warn}")
         self.common_sub.setText(MODE_LABEL.get(self.mode))
-        for key, lab, lst in self._group(rows, by_map, lang, fb.maps.value):
+        for key, lab, lst in self._group(rows, by_map, lang, fb):
             g = self._group_item(tree, key, lab, str(len(lst)), collapsed)
             for t, sts in lst:
                 second = t.trader_label(lang) if by_map else t.maps_label(lang)
@@ -1954,7 +1977,7 @@ def main():
             w.go(int(os.environ.get("TQ_TAB", "0")))
             if os.environ.get("TQ_MAP"):
                 fb = w.mine_fb if w.stack.currentIndex() == 0 else w.common_fb
-                fb.maps.value = os.environ["TQ_MAP"]
+                fb.maps.values = os.environ["TQ_MAP"].split(",")
                 fb.changed.emit()
             if os.environ.get("TQ_SELECT"):
                 tr = w.mine_tree if w.stack.currentIndex() == 0 else w.common_tree
