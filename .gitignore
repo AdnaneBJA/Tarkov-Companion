@@ -8,7 +8,6 @@ __pycache__/
 tarkov-companion/build/
 tarkov-companion/dist/
 *.spec
-tarkov-quetes.zip
 
 # Downloaded data (re-downloadable)
 maps_cache/
