@@ -38,27 +38,15 @@ COMPANION_CONFIG = os.environ.get("TC_CONFIG", os.path.join(BASE, "companion.jso
 sys.path[:0] = [MAPPER_DIR, QUESTS_DIR]
 
 from PySide6.QtCore import QRect, Qt, QTimer  # noqa: E402
-from PySide6.QtGui import QFont, QFontDatabase, QImageReader  # noqa: E402
+from PySide6.QtGui import QImageReader, QKeySequence, QShortcut  # noqa: E402
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QFrame, QHBoxLayout, QLabel, QMenu,  # noqa: E402
-                               QPushButton, QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget)
+                               QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QSystemTrayIcon,
+                               QVBoxLayout, QWidget)
 
 import logo  # noqa: E402
 import mapper  # noqa: E402
 import quests_app  # noqa: E402
-
-ACCENT = "#E8C547"
-STYLE = f"""
-QWidget#companion {{ background:#141518; }}
-QFrame#companionbar {{ background:#1b1d21; border-bottom:1px solid #2a2d33; }}
-QLabel#companiontitle {{ color:#f0ead6; font-weight:700; font-size:14px; letter-spacing:1px; }}
-QPushButton#tab {{ background:transparent; color:#8d8878; border:none; border-bottom:2px solid transparent;
-                   padding:6px 16px; font-size:14px; }}
-QPushButton#tab:hover {{ color:#f0ead6; }}
-QPushButton#tab:checked {{ color:#f0ead6; border-bottom:2px solid {ACCENT}; }}
-QFrame#pill {{ background:#24272c; border:1px solid #33373e; border-radius:11px; }}
-QLabel#pilltext {{ color:#c9c3b0; font-size:11px; }}
-"""
-
+import theme  # noqa: E402
 
 def load_cfg() -> dict:
     try:
@@ -76,21 +64,50 @@ def save_cfg(cfg: dict):
         pass
 
 
+class _TallBody(QWidget):
+    """Scroll area content that is never shorter than what it holds. (With word-wrapped
+    labels inside, QScrollArea trusts heightForWidth, which comes out too short.)"""
+
+    def hasHeightForWidth(self) -> bool:
+        return False
+
+    def minimumSizeHint(self):
+        size = super().minimumSizeHint()
+        lay = self.layout()
+        if lay is not None and lay.hasHeightForWidth() and self.width() > 0:
+            size.setHeight(max(size.height(), lay.totalHeightForWidth(self.width())))
+        return size
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        if ev.size().width() != ev.oldSize().width():
+            self.updateGeometry()     # the height needed depends on the width
+
+
 class Companion(QWidget):
-    TABS = ["Map", "Quests"]
+    # One tab bar for the whole app. Quest tabs are pages of quests_app.Main.
+    TABS = ["Map", "My quests", "Shared", "Squad", "Settings"]
+    MAP, MINE, SHARED, SQUAD, SETTINGS = range(5)
 
     def __init__(self):
         super().__init__()
         self.setObjectName("companion")
         self.setWindowTitle(APP_NAME)
         self.setWindowIcon(logo.make_icon())
-        self.setMinimumSize(640, 420)
-        self.setStyleSheet(STYLE)
+        self.setMinimumSize(760, 460)
         self.cfg = load_cfg()
+        self._syncing = False
 
         self.map_page = mapper.MainWindow(self)
         self.quests_page = quests_app.Main(self, offer_download=False)
-        self.quests_page.on_go = lambda: self.show_tab(1)
+        q = self.quests_page
+        q.on_go = self._quests_asked
+        q.on_stats = self._quest_stats
+        # Their own navigation is replaced by the tab bar below
+        self.map_page.sidebar.hide()
+        q.sidebar.hide()
+        for t in q._titles:
+            t.hide()
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -98,29 +115,43 @@ class Companion(QWidget):
 
         bar = QFrame(self, objectName="companionbar")
         bl = QHBoxLayout(bar)
-        bl.setContentsMargins(12, 4, 12, 0)
-        bl.setSpacing(10)
+        bl.setContentsMargins(16, 0, 14, 0)
+        bl.setSpacing(0)
         ico = QLabel(bar)
-        ico.setPixmap(logo.make_icon().pixmap(20, 20))
+        ico.setPixmap(logo.make_icon().pixmap(22, 22))
         bl.addWidget(ico)
-        bl.addWidget(QLabel(APP_NAME.upper(), bar, objectName="companiontitle"))
-        bl.addSpacing(18)
+        bl.addSpacing(10)
+        bl.addWidget(QLabel(APP_NAME, bar, objectName="companiontitle"))
+        bl.addSpacing(26)
         self.tabs = QButtonGroup(self)
         self.tabs.setExclusive(True)
         for i, name in enumerate(self.TABS):
             b = QPushButton(name, bar, objectName="tab", checkable=True)
             b.setCursor(Qt.PointingHandCursor)
+            b.setToolTip(f"Ctrl+{i + 1}")
             self.tabs.addButton(b, i)
             bl.addWidget(b, 0, Qt.AlignBottom)
+            QShortcut(QKeySequence(f"Ctrl+{i + 1}"), self, activated=lambda i=i: self.show_tab(i))
         self.tabs.idClicked.connect(self.show_tab)
         bl.addStretch(1)
-        # The mapper's status pill (screenshots / Tarkov running): visible on both tabs
+        # Game mode (quest tabs only)
+        self.mode_seg = q.mode_seg
+        for b in self.mode_seg.group.buttons():
+            b.setStyleSheet("")
+            b.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        bl.addWidget(self.mode_seg, 0, Qt.AlignVCenter)
+        bl.addSpacing(14)
+        # The mapper's status pill (screenshots / Tarkov running): visible on every tab
         bl.addWidget(self.map_page.status_pill, 0, Qt.AlignVCenter)
+        bar.setFixedHeight(50)
         outer.addWidget(bar)
+
+        self._quest_stats(int(q.active_lbl.text() or 0), getattr(q, "logs_text", ""), "")
 
         self.stack = QStackedWidget(self)
         self.stack.addWidget(self.map_page)
-        self.stack.addWidget(self.quests_page)
+        self.stack.addWidget(q)
+        self.stack.addWidget(self._settings_page())
         outer.addWidget(self.stack, 1)
 
         mcfg = self.map_page.cfg
@@ -131,11 +162,52 @@ class Companion(QWidget):
         self.show_tab(int(self.cfg.get("tab", 0)))
         self._setup_tray()
 
+    def _settings_page(self) -> QScrollArea:
+        """Map and quest settings on one page: Game logs, Map, Quest data, Privacy."""
+        q = self.quests_page
+        qs = q.stack.widget(3)          # the quests' own settings page: its cards are moved here
+        cards = [c for c in qs.findChildren(QFrame, options=Qt.FindDirectChildrenOnly)
+                 if c.objectName() == "card"]
+        order = cards[:1] + [self.map_page.settings_card] + cards[1:]
+        body = _TallBody(objectName="scrollbody")
+        v = QVBoxLayout(body)
+        v.setContentsMargins(28, 22, 28, 22)
+        v.setSpacing(14)
+        for c in order:
+            c.setMaximumWidth(980)
+            v.addWidget(c)
+        v.addWidget(QLabel("Ctrl+1…5 switch tabs   ·   Ctrl+F search your quests", body, objectName="hint"))
+        v.addStretch(1)
+        # The map reads the same Tarkov logs folder as the quests (used at the next start)
+        q.logs_ed.textChanged.connect(lambda t: self.map_page._set_cfg("logs_dir", t.strip()))
+        area = QScrollArea()
+        area.setWidgetResizable(True)
+        area.setFrameShape(QFrame.NoFrame)
+        area.setWidget(body)
+        return area
+
     def show_tab(self, i: int):
-        i = 0 if i not in (0, 1) else i
-        self.stack.setCurrentIndex(i)
+        i = i if 0 <= i < len(self.TABS) else 0
+        if i in (self.MINE, self.SHARED, self.SQUAD):
+            self._syncing = True
+            self.quests_page.go(i - self.MINE)
+            self._syncing = False
+            self.stack.setCurrentIndex(1)
+        else:
+            self.stack.setCurrentIndex(0 if i == self.MAP else 2)
         self.tabs.button(i).setChecked(True)
+        self.mode_seg.setVisible(i in (self.MINE, self.SHARED, self.SQUAD))
         self.cfg["tab"] = i
+
+    def _quests_asked(self, page: int):
+        """A quest page asked to be shown (Ctrl+F, "go to Settings", ...)."""
+        if not self._syncing:
+            self.show_tab(self.SETTINGS if page == 3 else self.MINE + page)
+
+    def _quest_stats(self, active: int, logs_text: str, _color: str):
+        b = self.tabs.button(self.MINE)
+        b.setText(f"My quests  {active}" if active else "My quests")
+        b.setToolTip(f"{active} active quests  ·  {logs_text}\nCtrl+{self.MINE + 1}")
 
     # ------------------------------------------------------------- window
     def _restore_geometry(self):
@@ -200,10 +272,7 @@ def main():
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
     app.setWindowIcon(logo.make_icon())
-    fams = set(QFontDatabase.families())
-    f = QFont(quests_app.UI_FONT if quests_app.UI_FONT in fams else "Segoe UI")
-    f.setPointSize(10)
-    app.setFont(f)
+    theme.apply(app)
     w = Companion()
     app.aboutToQuit.connect(w.save_state)
     w.show()

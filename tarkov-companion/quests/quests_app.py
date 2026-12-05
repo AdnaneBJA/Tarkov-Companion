@@ -29,7 +29,9 @@ from PySide6.QtWidgets import (
 )
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(1, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # theme.py
 import quests_core as qc  # noqa: E402
+import theme  # noqa: E402
 import setup_quests  # noqa: E402
 import wiki_guides  # noqa: E402
 
@@ -39,11 +41,11 @@ RES = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
 CONFIG = os.environ.get("TQ_CONFIG", os.path.join(HERE, "config.json"))
 QUESTS_FILE = setup_quests.QUESTS_FILE
 
-# --- "Field terminal" palette ------------------------------------------
-BG, PANEL, PANEL2, LINE = "#0e100f", "#151816", "#1c201d", "#272c28"
-TEXT, MUTED, DIM = "#e8e5d8", "#a3a89b", "#7c8277"
-ACCENT = "#E8B547"
-YELLOW, BLUE, GREEN, RED, GREY = "#E8C547", "#6fb3ff", "#4fd17c", "#e05a4f", "#6b6f66"
+# --- Colors (see theme.py) -----------------------------------------------------
+BG, PANEL, PANEL2, LINE = theme.BG, theme.SURFACE, theme.SURFACE_2, theme.LINE
+TEXT, TEXT_2, MUTED, DIM = theme.TEXT, theme.TEXT_2, theme.MUTED, theme.DIM
+ACCENT, ACCENT_TEXT = theme.ACCENT, theme.ACCENT_TEXT
+YELLOW, BLUE, GREEN, RED, GREY = theme.ACCENT, theme.BLUE, theme.GREEN, theme.RED, theme.GREY
 STATUS_COLOR = {qc.ACTIVE: YELLOW, qc.AVAILABLE: BLUE, qc.DONE: GREEN, qc.FAILED: RED, qc.LOCKED: GREY}
 MODE_LABEL = {"regular": "PvP", "seasonal": "PvP seasonal", "pve": "PvE"}
 MODE_SHORT = {"regular": "PvP", "seasonal": "Seasonal", "pve": "PvE"}   # sidebar buttons
@@ -53,89 +55,7 @@ MODES = list(MODE_LABEL)
 QUEST_DATA_MODE = {"seasonal": "regular"}
 ANY_MAP, MULTI_MAP, RAID_GROUP = "__any__", "__multi__", "__raid__"
 
-# Fonts shipped with Windows 10/11 (automatic fallback otherwise)
-UI_FONT = "Segoe UI"
-HEAD_FONT = "Segoe UI"   # headings: same font, semi-bold
-MONO_FONT = "Cascadia Mono"
-
-STYLE = f"""
-QWidget {{ color:{TEXT}; font-size:14px; }}
-QWidget#root, QStackedWidget, QWidget#page {{ background:{BG}; }}
-QFrame#sidebar {{ background:{PANEL}; border-right:1px solid {LINE}; }}
-QLabel#logo1 {{ color:{ACCENT}; font-family:'{HEAD_FONT}'; font-weight:600; font-size:24px; }}
-QLabel#logo2 {{ color:{TEXT}; font-family:'{HEAD_FONT}'; font-weight:600; font-size:24px; }}
-QLabel#tagline, QLabel#hint {{ color:{MUTED}; font-size:13px; }}
-QLabel#caption {{ color:{DIM}; font-family:'{HEAD_FONT}'; font-weight:600; font-size:12px; }}
-QLabel#h1 {{ color:{TEXT}; font-family:'{HEAD_FONT}'; font-weight:600; font-size:26px; }}
-QLabel#h2 {{ color:{TEXT}; font-family:'{HEAD_FONT}'; font-weight:600; font-size:17px; }}
-QLabel#sub {{ color:{MUTED}; font-size:14px; }}
-QLabel#statnum {{ font-family:'{MONO_FONT}'; font-size:22px; font-weight:600; }}
-QLabel#statlbl {{ color:{MUTED}; font-family:'{HEAD_FONT}'; font-weight:600; font-size:12px; }}
-QLabel#banner {{ background:{PANEL2}; border:1px solid {LINE}; border-left:3px solid {ACCENT};
-                 border-radius:4px; padding:10px 14px; color:{TEXT}; font-size:14px; }}
-QFrame#card {{ background:{PANEL}; border:1px solid {LINE}; border-radius:8px; }}
-QFrame#sep {{ background:{LINE}; }}
-
-QPushButton#nav {{ text-align:left; padding:11px 18px; border:none; border-left:3px solid transparent;
-                   background:transparent; color:{MUTED}; font-size:15px; }}
-QPushButton#nav:hover {{ color:{TEXT}; background:#191c1a; }}
-QPushButton#nav:checked {{ color:{TEXT}; background:{PANEL2}; border-left:3px solid {ACCENT}; }}
-
-QPushButton#seg {{ background:{PANEL2}; color:{MUTED}; border:1px solid {LINE}; border-radius:0;
-                   padding:6px 14px; font-size:14px; }}
-QPushButton#seg:hover {{ color:{TEXT}; }}
-QPushButton#seg:checked {{ background:{ACCENT}; color:#14120c; border-color:{ACCENT}; font-weight:600; }}
-QPushButton#seg[pos="first"] {{ border-top-left-radius:5px; border-bottom-left-radius:5px; }}
-QPushButton#seg[pos="last"] {{ border-top-right-radius:5px; border-bottom-right-radius:5px; }}
-QPushButton#seg[pos="only"] {{ border-radius:5px; }}
-
-QPushButton#chip {{ background:{PANEL2}; color:#bdbbae; border:1px solid {LINE}; border-radius:12px;
-                    padding:4px 11px; font-size:13px; }}
-QPushButton#chip:hover {{ border-color:{ACCENT}; color:{TEXT}; }}
-QPushButton#chip:checked {{ background:{ACCENT}; color:#14120c; border-color:{ACCENT}; font-weight:600; }}
-
-QPushButton {{ background:{PANEL2}; color:{TEXT}; border:1px solid #363c37; border-radius:5px; padding:7px 14px; }}
-QPushButton:hover {{ border-color:{ACCENT}; }}
-QPushButton:disabled {{ color:{DIM}; }}
-QPushButton#primary {{ background:{ACCENT}; color:#14120c; border-color:{ACCENT}; font-weight:600; }}
-QPushButton#primary:hover {{ background:#f3c560; }}
-
-QLineEdit, QComboBox, QSpinBox, QDateEdit, QPlainTextEdit {{ background:{PANEL2}; color:{TEXT};
-               border:1px solid #363c37; border-radius:5px; padding:6px 8px; selection-background-color:#4a3f1f; }}
-QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QPlainTextEdit:focus, QDateEdit:focus {{ border-color:{ACCENT}; }}
-QLineEdit#search {{ padding:8px 12px; font-size:15px; }}
-QComboBox QAbstractItemView {{ background:{PANEL2}; color:{TEXT}; selection-background-color:{ACCENT};
-               selection-color:#111; border:1px solid {LINE}; }}
-QCheckBox {{ color:#c8c5b7; spacing:7px; }}
-QCheckBox::indicator {{ width:15px; height:15px; border:1px solid #4a504a; border-radius:3px; background:{PANEL2}; }}
-QCheckBox::indicator:checked {{ background:{ACCENT}; border-color:{ACCENT}; }}
-QTreeWidget::indicator {{ width:15px; height:15px; border:1px solid #5a615a; border-radius:3px; background:{PANEL2}; }}
-QTreeWidget::indicator:hover {{ border-color:{ACCENT}; }}
-QTreeWidget::indicator:checked {{ background:{ACCENT}; border-color:{ACCENT}; }}
-
-QTreeWidget, QTextBrowser#detail {{ background:{PANEL}; border:1px solid {LINE}; border-radius:8px;
-               alternate-background-color:#181b19; selection-background-color:#3b3420;
-               selection-color:{TEXT}; outline:0; }}
-QTreeWidget {{ font-size:15px; }}
-QTreeWidget::item {{ padding:7px 4px; border:none; }}
-QTreeWidget::item:selected {{ background:#3b3420; }}
-QTreeWidget::item:hover {{ background:#1f231f; }}
-QHeaderView::section {{ background:{PANEL}; color:{DIM}; border:none; border-bottom:1px solid {LINE};
-               padding:8px 6px; font-family:'{HEAD_FONT}'; font-weight:600; font-size:13px; }}
-QTextBrowser#detail {{ padding:16px; font-size:15px; }}
-QScrollBar:vertical {{ background:transparent; width:10px; margin:2px; }}
-QScrollBar::handle:vertical {{ background:#2f3530; border-radius:4px; min-height:30px; }}
-QScrollBar::handle:vertical:hover {{ background:#454c46; }}
-QScrollBar::add-line, QScrollBar::sub-line {{ height:0; width:0; }}
-QScrollBar:horizontal {{ background:transparent; height:10px; margin:2px; }}
-QScrollBar::handle:horizontal {{ background:#2f3530; border-radius:4px; min-width:30px; }}
-QMenu {{ background:{PANEL2}; color:{TEXT}; border:1px solid {LINE}; padding:4px; }}
-QMenu::item {{ padding:6px 18px; border-radius:3px; }}
-QMenu::item:selected {{ background:{ACCENT}; color:#111; }}
-QMenu::separator {{ height:1px; background:{LINE}; margin:4px 6px; }}
-QSplitter::handle {{ background:{BG}; }}
-QToolTip {{ background:{PANEL2}; color:{TEXT}; border:1px solid {LINE}; }}
-"""
+UI_FONT, HEAD_FONT, MONO_FONT = theme.UI_FONT, theme.HEAD_FONT, theme.MONO_FONT
 
 
 def load_config() -> dict:
@@ -388,7 +308,7 @@ class ImageViewer(QDialog):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setStyleSheet(STYLE + f"QDialog {{ background:{BG}; }}")
+        self.setStyleSheet(f"QDialog {{ background:{BG}; }}")
         self.images: list[tuple[str, str]] = []
         self.i = 0
         v = QVBoxLayout(self)
@@ -446,12 +366,10 @@ class ImageViewer(QDialog):
 
 
 # --- Small widgets -------------------------------------------------------------
-def caps(text: str, obj: str = "caption", spacing: float = 1.5) -> QLabel:
-    lb = QLabel(text.upper())
+def caps(text: str, obj: str = "caption", _spacing: float = 0) -> QLabel:
+    """Small label in front of a control ("Trader", "Group by"). Sentence case."""
+    lb = QLabel(text)
     lb.setObjectName(obj)
-    f = lb.font()
-    f.setLetterSpacing(QFont.AbsoluteSpacing, spacing)
-    lb.setFont(f)
     return lb
 
 
@@ -473,8 +391,8 @@ def card() -> tuple[QFrame, QVBoxLayout]:
     c = QFrame()
     c.setObjectName("card")
     v = QVBoxLayout(c)
-    v.setContentsMargins(18, 16, 18, 16)
-    v.setSpacing(10)
+    v.setContentsMargins(20, 18, 20, 18)
+    v.setSpacing(12)
     return c, v
 
 
@@ -658,15 +576,7 @@ class FilterBar(QWidget):
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(lambda _text: self.changed.emit())
         row.addWidget(self.search, 1)
-        row.addSpacing(6)
-        row.addWidget(caps("Group by"))
-        self.group = Segmented(["Trader", "Map"], int(st.get("group", 0)))
-        self.group.changed.connect(self._save)
-        row.addWidget(self.group)
-        v.addLayout(row)
-
-        row = QHBoxLayout()
-        row.setSpacing(18)
+        row.addSpacing(4)
         self.kappa = QCheckBox("Kappa only")
         self.kappa.setChecked(bool(st.get("kappa")))
         self.kappa.setToolTip(
@@ -682,7 +592,11 @@ class FilterBar(QWidget):
             self.extra.setChecked(bool(st.get("extra", True)))
             self.extra.toggled.connect(self._save)
             row.addWidget(self.extra)
-        row.addStretch(1)
+        row.addSpacing(10)
+        row.addWidget(caps("Group by"))
+        self.group = Segmented(["Trader", "Map"], int(st.get("group", 0)))
+        self.group.changed.connect(self._save)
+        row.addWidget(self.group)
         v.addLayout(row)
 
         self.traders = ChipBar("Trader")
@@ -784,10 +698,11 @@ class Main(QWidget):
         # parent=None: standalone window. Otherwise: the Quests tab of Tarkov Companion.
         super().__init__(parent)
         self.embedded = parent is not None
-        self.on_go = None   # called when a page is requested (Tarkov Companion then shows the tab)
+        self.on_go = None     # on_go(page): a page is requested (Tarkov Companion then shows its tab)
+        self.on_stats = None  # on_stats(active, logs_text): called when the numbers change
+        self._titles: list[QLabel] = []   # page titles (hidden in Tarkov Companion: the tab says it)
         self.setObjectName("root")
         self.setWindowTitle("Shared Quests")
-        self.setStyleSheet(STYLE)
         ico = os.path.join(RES, "icon.ico")
         if os.path.exists(ico):
             self.setWindowIcon(QIcon(ico))
@@ -831,7 +746,8 @@ class Main(QWidget):
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
-        lay.addWidget(self._sidebar())
+        self.sidebar = self._sidebar()
+        lay.addWidget(self.sidebar)
         self.stack = QStackedWidget()
         self.stack.addWidget(self._page_mine())
         self.stack.addWidget(self._page_common())
@@ -840,8 +756,9 @@ class Main(QWidget):
         lay.addWidget(self.stack, 1)
         self.go(0)
 
-        for i in range(4):
-            QShortcut(QKeySequence(f"Ctrl+{i + 1}"), self, activated=lambda i=i: self.go(i))
+        if not self.embedded:   # Tarkov Companion has its own Ctrl+1…5
+            for i in range(4):
+                QShortcut(QKeySequence(f"Ctrl+{i + 1}"), self, activated=lambda i=i: self.go(i))
         QShortcut(QKeySequence("Ctrl+F"), self, activated=self._focus_search)
 
         self.load_quests()
@@ -929,7 +846,7 @@ class Main(QWidget):
 
     def go(self, i: int):
         if self.on_go:
-            self.on_go()
+            self.on_go(i)
         self.stack.setCurrentIndex(i)
         b = self.nav.button(i)
         if b:
@@ -951,7 +868,9 @@ class Main(QWidget):
         v.setContentsMargins(28, 22, 28, 20)
         v.setSpacing(14)
         head = QHBoxLayout()
-        head.addWidget(label(title, "h1"))
+        h1 = label(title, "h1")
+        self._titles.append(h1)
+        head.addWidget(h1)
         head.addSpacing(12)
         sub = label("", "sub")
         setattr(self, sub_attr, sub)
@@ -963,7 +882,7 @@ class Main(QWidget):
     def _quest_tree(self, headers):
         tr = QTreeWidget()
         tr.setHeaderLabels(headers)
-        tr.setAlternatingRowColors(True)
+        tr.setAlternatingRowColors(False)
         tr.setUniformRowHeights(True)
         tr.setRootIsDecorated(True)
         tr.setIndentation(14)
@@ -1016,7 +935,7 @@ class Main(QWidget):
             self.mine_fb.kappa.setChecked(bool(self.cfg.get("kappa")))
         self.mine_fb.changed.connect(self._filters_changed)
         v.addWidget(self.mine_fb)
-        self.mine_tree = self._quest_tree(["QUEST", "STATUS", "MAP", "LVL"])
+        self.mine_tree = self._quest_tree(["Quest", "Map", "Level"])
         self.mine_tree.setContextMenuPolicy(Qt.CustomContextMenu)
         self.mine_tree.customContextMenuRequested.connect(self._mine_menu)
         self.mine_tree.currentItemChanged.connect(lambda cur, _p: self.show_detail(cur, self.mine_detail))
@@ -1041,7 +960,7 @@ class Main(QWidget):
             self.common_fb.group.setIndex(int(self.cfg.get("group_by", 0)))
         self.common_fb.changed.connect(self._filters_changed)
         v.addWidget(self.common_fb)
-        self.common_tree = self._quest_tree(["QUEST", "MAP", "ME"])
+        self.common_tree = self._quest_tree(["Quest", "Map", "Me"])
         self.common_tree.currentItemChanged.connect(lambda cur, _p: self.show_detail(cur, self.common_detail))
         self.common_detail = self._detail("Select a quest to see its objectives and everyone's status.")
         v.addWidget(self._splitter(self.common_tree, self.common_detail), 1)
@@ -1084,6 +1003,7 @@ class Main(QWidget):
         self.copied_lbl = label("", "hint")
         r.addWidget(self.copied_lbl, 1)
         cv.addLayout(r)
+        cv.addStretch(1)
         row.addWidget(c, 1)
 
         c, cv = card()
@@ -1108,6 +1028,7 @@ class Main(QWidget):
         r.addWidget(b)
         r.addStretch(1)
         cv.addLayout(r)
+        cv.addStretch(1)
         row.addWidget(c, 1)
         v.addLayout(row)
 
@@ -1122,9 +1043,9 @@ class Main(QWidget):
         v.addSpacing(6)
         v.addLayout(head)
         self.friends_tree = QTreeWidget()
-        self.friends_tree.setHeaderLabels(["FRIEND", "MODE", "ACTIVE", "READY", "DONE", "CODE FROM"])
+        self.friends_tree.setHeaderLabels(["Friend", "Mode", "Active", "Ready", "Done", "Code from"])
         self.friends_tree.setRootIsDecorated(False)
-        self.friends_tree.setAlternatingRowColors(True)
+        self.friends_tree.setAlternatingRowColors(False)
         self.friends_tree.header().setSectionResizeMode(0, QHeaderView.Stretch)
         for i in range(1, 6):
             self.friends_tree.header().setSectionResizeMode(i, QHeaderView.ResizeToContents)
@@ -1137,7 +1058,7 @@ class Main(QWidget):
     def _page_settings(self):
         w, v = self._page("Settings", "settings_sub")
         c, cv = card()
-        cv.addWidget(caps("Game logs"))
+        cv.addWidget(label("Game logs", "h2"))
         g = QGridLayout()
         g.setHorizontalSpacing(12)
         g.setVerticalSpacing(10)
@@ -1152,9 +1073,9 @@ class Main(QWidget):
         self.logs_info = label("", "hint")
         self.logs_info.setWordWrap(True)
         g.addWidget(self.logs_info, 1, 1, 1, 2)
-        self.since_cb = QCheckBox("Ignore logs from before the last wipe, on")
+        self.since_cb = QCheckBox("Ignore logs from before")
         self.since_cb.setChecked(bool(self.cfg.get("since")))
-        g.addWidget(self.since_cb, 2, 0)
+        g.addWidget(label("Last wipe"), 2, 0)
         self.since_de = QDateEdit()
         self.since_de.setCalendarPopup(True)
         self.since_de.setDisplayFormat("yyyy-MM-dd")
@@ -1163,17 +1084,23 @@ class Main(QWidget):
         self.since_de.setEnabled(self.since_cb.isChecked())
         self.since_cb.toggled.connect(self._since_changed)
         self.since_de.dateChanged.connect(self._since_changed)
-        g.addWidget(self.since_de, 2, 1, Qt.AlignLeft)
+        self.since_de.setMinimumWidth(150)
+        r = QHBoxLayout()
+        r.setSpacing(10)
+        r.addWidget(self.since_cb)
+        r.addWidget(self.since_de)
+        r.addStretch(1)
+        g.addLayout(r, 2, 1)
         b = QPushButton("Re-read logs now")
         b.clicked.connect(lambda: self.refresh_logs(force=True))
         g.addWidget(b, 3, 1, Qt.AlignLeft)
         g.setColumnStretch(1, 1)
-        g.setColumnMinimumWidth(0, 250)
+        g.setColumnMinimumWidth(0, 220)
         cv.addLayout(g)
         v.addWidget(c)
 
         c, cv = card()
-        cv.addWidget(caps("Quest data"))
+        cv.addWidget(label("Quest data", "h2"))
         g = QGridLayout()
         g.setHorizontalSpacing(12)
         g.setVerticalSpacing(10)
@@ -1188,7 +1115,7 @@ class Main(QWidget):
         b.clicked.connect(self.clear_manual)
         g.addWidget(b, 1, 1, Qt.AlignLeft)
         g.setColumnStretch(1, 1)
-        g.setColumnMinimumWidth(0, 250)
+        g.setColumnMinimumWidth(0, 220)
         cv.addLayout(g)
         self.dl_log = label("", "hint")
         self.dl_log.setWordWrap(True)
@@ -1196,7 +1123,7 @@ class Main(QWidget):
         v.addWidget(c)
 
         c, cv = card()
-        cv.addWidget(caps("Privacy"))
+        cv.addWidget(label("Privacy", "h2"))
         note = label(
             "The app only reads Tarkov's log files (read-only), never touches the game or its memory, "
             "and only goes online to download public data: the quest list (when you click “Update”) and the "
@@ -1209,8 +1136,9 @@ class Main(QWidget):
         cv.addWidget(note)
         v.addWidget(c)
         v.addStretch(1)
-        v.addWidget(label(f"Shared Quests v{VERSION}   ·   Ctrl+1…4 to switch pages   ·   Ctrl+F to search",
-                          "hint"), 0, Qt.AlignRight)
+        self.settings_footer = label(f"Shared Quests v{VERSION}   ·   Ctrl+1…4 to switch pages   ·   "
+                                     "Ctrl+F to search", "hint")
+        v.addWidget(self.settings_footer, 0, Qt.AlignRight)
         return w
 
     # ------------------------------------------------------------- data
@@ -1309,7 +1237,10 @@ class Main(QWidget):
         m = MODE_LABEL.get(self.mode)
         txt = (f"{n_logs} quests read from {m} logs" if n_logs else
                f"No {m} quests in your logs yet" if self.events else "Tarkov logs not found")
+        self.logs_text = txt
         self.logs_dot.setText(f"<span style='color:{dot}'>●</span>&nbsp; {txt}")
+        if self.on_stats:
+            self.on_stats(int(self.active_lbl.text()), txt, dot)
         self.fill_mine()
         self.fill_common()
         self._queue_prefetch()
@@ -1320,13 +1251,12 @@ class Main(QWidget):
         item.setForeground(col, QBrush(QColor(STATUS_COLOR.get(st, GREY))))
 
     def _group_item(self, tree, key: str, title: str, count: str, collapsed: set) -> QTreeWidgetItem:
-        g = QTreeWidgetItem([f"{title.upper()}     {count}"])
-        f = QFont(HEAD_FONT)
-        f.setPointSize(11)
+        g = QTreeWidgetItem([f"{title}   ·   {count}"])
+        f = QFont(UI_FONT)
+        f.setPointSize(10)
         f.setWeight(QFont.DemiBold)
-        f.setLetterSpacing(QFont.AbsoluteSpacing, 1.0)
         g.setFont(0, f)
-        g.setForeground(0, QBrush(QColor(ACCENT)))
+        g.setForeground(0, QBrush(QColor(ACCENT_TEXT if key == RAID_GROUP else TEXT_2)))
         g.setData(0, Qt.UserRole, None)
         g.setData(0, Qt.UserRole + 1, key)
         tree.addTopLevelItem(g)
@@ -1384,23 +1314,25 @@ class Main(QWidget):
         return [(k, labels[k], groups[k]) for k in keys]
 
     def _mine_row(self, t: qc.Task, st: str, by_map: bool, lang: str, raid: set) -> QTreeWidgetItem:
+        # Only active quests are listed: no status column (✎ = status corrected by hand)
         second = t.trader_label(lang) if by_map else t.maps_label(lang)
-        it = QTreeWidgetItem([t.label(lang), "", second, str(t.min_level or "")])
+        manual = t.id in self.manual
+        it = QTreeWidgetItem([t.label(lang) + ("   ✎" if manual else ""), second, str(t.min_level or "")])
         it.setData(0, Qt.UserRole, t.id)
         it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
         on = t.id in raid
         it.setCheckState(0, Qt.Checked if on else Qt.Unchecked)
-        it.setToolTip(0, t.label(lang) + ("\nUntick to remove it from this raid" if on else
-                                          "\nTick to add it to this raid"))
-        it.setToolTip(2, t.maps_label(lang))
-        self._status_item(it, 1, st, t.id in self.manual)
+        it.setToolTip(0, t.label(lang) + ("\nStatus corrected by hand" if manual else "")
+                      + ("\nUntick to remove it from this raid" if on else "\nTick to add it to this raid"))
+        it.setToolTip(1, t.maps_label(lang))
+        it.setForeground(1, QBrush(QColor(MUTED)))
         it.setForeground(2, QBrush(QColor(MUTED)))
-        it.setForeground(3, QBrush(QColor(MUTED)))
-        if on:   # raid quest: name in yellow and bold wherever it appears
+        it.setTextAlignment(2, Qt.AlignRight | Qt.AlignVCenter)
+        if on:   # raid quest: name highlighted wherever it appears
             f = it.font(0)
             f.setWeight(QFont.DemiBold)
             it.setFont(0, f)
-            it.setForeground(0, QBrush(QColor(ACCENT)))
+            it.setForeground(0, QBrush(QColor(ACCENT_TEXT)))
         return it
 
     def fill_mine(self):
@@ -1424,7 +1356,8 @@ class Main(QWidget):
         pairs = [(t, s) for t, s in pairs if s == qc.ACTIVE]          # only the active quests
         rows = fb.apply(pairs, lang)
         by_map = fb.group.index() == 1
-        tree.setHeaderLabels(["QUEST", "STATUS", "TRADER" if by_map else "MAP", "LVL"])
+        tree.setHeaderLabels(["Quest", "Trader" if by_map else "Map", "Level"])
+        tree.headerItem().setTextAlignment(2, Qt.AlignRight | Qt.AlignVCenter)
         order = {qc.ACTIVE: 0, qc.AVAILABLE: 1, qc.FAILED: 2, qc.LOCKED: 3, qc.DONE: 4}
         raid_ids = [q for q in self.raid if q in self.tasks]
         raid = set(raid_ids)
@@ -1545,8 +1478,8 @@ class Main(QWidget):
         return f"<span style='background-color:{PANEL2};color:{color};'>&nbsp;&nbsp;{esc(text)}&nbsp;&nbsp;</span>"
 
     def _caption_html(self, text: str) -> str:
-        return (f"<p style='margin-top:16px;margin-bottom:4px;color:{DIM};font-family:\"{HEAD_FONT}\";font-weight:600;"
-                f"font-size:13px;font-weight:600'>{text}</p>")
+        return (f"<p style='margin-top:20px;margin-bottom:6px;color:{TEXT_2};font-weight:600;"
+                f"font-size:13px'>{text}</p>")
 
     def show_detail(self, item, browser: DetailBrowser):
         qid = item.data(0, Qt.UserRole) if item else None
@@ -1570,7 +1503,7 @@ class Main(QWidget):
         pills = [self._pill(t.trader_label(lang), TEXT), self._pill(t.maps_label(lang), TEXT),
                  self._pill(f"Level {t.min_level or 1}")]
         if qid in self.raid:
-            pills.insert(0, self._pill("★ This raid", ACCENT))
+            pills.insert(0, self._pill("★ This raid", ACCENT_TEXT))
         if t.kappa:
             pills.append(self._pill("Kappa", ACCENT))
         if t.lightkeeper:
@@ -1578,9 +1511,9 @@ class Main(QWidget):
         if t.faction not in ("Any", ""):
             pills.append(self._pill(t.faction))
         h = [f"<div style='font-family:\"{UI_FONT}\";font-size:15px;line-height:130%'>",
-             f"<p style='margin:0;font-size:24px;color:{TEXT};font-family:\"{HEAD_FONT}\";font-weight:600'>{esc(t.label(lang))}</p>",
+             f"<p style='margin:0;font-size:22px;color:{TEXT};font-family:\"{HEAD_FONT}\";font-weight:600'>{esc(t.label(lang))}</p>",
              f"<p style='margin-top:8px'>{' '.join(pills)}</p>",
-             self._caption_html("STATUS"),
+             self._caption_html("Status"),
              "<table cellspacing='0' cellpadding='3'>",
              f"<tr><td style='color:{TEXT}'>Me</td><td>&nbsp;&nbsp;</td>"
              f"<td style='color:{STATUS_COLOR.get(st)}'>● {qc.STATUS_LABEL.get(st)}</td>"
@@ -1591,14 +1524,14 @@ class Main(QWidget):
                      f"<td style='color:{STATUS_COLOR.get(fs, GREY)}'>● {qc.STATUS_LABEL.get(fs, 'Not available')}"
                      f"</td><td></td></tr>")
         h.append("</table>")
-        h.append(self._caption_html("OBJECTIVES"))
+        h.append(self._caption_html("Objectives"))
         h.append("<table cellspacing='0' cellpadding='4'>")
         for o in t.objectives:
             d = o["desc"].get(lang) or o["desc"].get("en")
             opt = f" <span style='color:{DIM}'>(optional)</span>" if o.get("optional") else ""
             maps = ", ".join(m.get(lang) or m.get("en") for m in o.get("maps") or [] if m)
             maps = f"<br><span style='color:{MUTED};font-size:13px'>{esc(maps)}</span>" if maps else ""
-            h.append(f"<tr><td style='color:{ACCENT}' valign='top'>▸</td>"
+            h.append(f"<tr><td style='color:{DIM}' valign='top'>•</td>"
                      f"<td style='color:{TEXT}'>{esc(d)}{opt}{maps}</td></tr>")
         h.append("</table>")
         h.append(self._guide_html(t, browser))
@@ -1632,7 +1565,7 @@ class Main(QWidget):
         loading = qid in self.loader.busy
         refresh = (f"&nbsp;&nbsp;&nbsp;<a {link} href='guidefetch:{qid}'>↻ refresh</a>"
                    if g is not None and not loading else "")
-        h = [self._caption_html(f"GUIDE{refresh}")]
+        h = [self._caption_html(f"Guide{refresh}")]
         if g is None:
             g = self.partial_guides.get(qid)
         if g is None:
@@ -1651,7 +1584,7 @@ class Main(QWidget):
         shown = 0
         for kind, val in g.get("blocks", []):
             if kind == "h":
-                h.append(f"<p style='margin-top:14px;margin-bottom:2px;color:{ACCENT};font-weight:600'>{esc(val)}</p>")
+                h.append(f"<p style='margin-top:16px;margin-bottom:2px;color:{TEXT};font-weight:600'>{esc(val)}</p>")
             elif kind == "p":
                 h.append(f"<p style='margin-top:4px;margin-bottom:4px;color:{TEXT}'>{esc(val)}</p>")
             elif kind == "img" and val < len(browser.paths):
@@ -1878,7 +1811,7 @@ class Main(QWidget):
         fb = self.common_fb
         by_map = fb.group.index() == 1
         tree.setColumnCount(3 + len(friends) + 1)
-        tree.setHeaderLabels(["QUEST", "TRADER" if by_map else "MAP"] + [n.upper() for n in names] + ["LVL"])
+        tree.setHeaderLabels(["Quest", "Trader" if by_map else "Map"] + names + ["Level"])
         self._cols(tree, 1)
         collapsed = self._collapsed(tree)
         tree.clear()
@@ -1887,7 +1820,7 @@ class Main(QWidget):
             self.common_sub.setText("")
             return
         if not friends:
-            self.common_summary.setText("Add a friend's code in <b>Squad</b> (Ctrl+3) to see the quests "
+            self.common_summary.setText("Add a friend's code in <b>Squad</b> to see the quests "
                                         "you can do together.")
             self.common_sub.setText("")
             fb.apply([], self.lang)
@@ -1991,10 +1924,7 @@ class Main(QWidget):
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName("Shared Quests")
-    fams = set(QFontDatabase.families())
-    f = QFont(UI_FONT if UI_FONT in fams else "Segoe UI")
-    f.setPointSize(10)
-    app.setFont(f)
+    theme.apply(app)
     w = Main()
     w.show()
     if os.environ.get("TQ_SCREENSHOT"):   # screenshots for tests

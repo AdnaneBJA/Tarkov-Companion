@@ -26,6 +26,8 @@ from PySide6.QtWidgets import (QApplication, QGraphicsRectItem, QGraphicsSimpleT
 # App folder (next to the .exe once built)
 HERE = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+sys.path.insert(1, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # theme.py
+import theme  # noqa: E402
 from core import (LogWatcher, MapInfo, Position, find_logs_dirs,  # noqa: E402
                   guess_map_by_bounds, parse_screenshot_name)
 
@@ -61,42 +63,6 @@ DEFAULT_CONFIG = {
 EXTRACT_COLORS = {"PMC": "#4ade80", "Scav": "#f5b942", "Shared": "#5fb4ff", "PMC/Scav": "#e8e2cf"}
 TRANSIT_COLOR = "#c084fc"
 
-STYLE = f"""
-QWidget#root {{ background:#141518; }}
-QWidget {{ color:#d9d4c3; font-size:12px; }}
-QFrame#topbar {{ background:#1b1d21; border-bottom:1px solid #2a2d33; }}
-QLabel#appname {{ color:#f0ead6; font-weight:700; font-size:13px; }}
-QFrame#pill {{ background:#24272c; border:1px solid #33373e; border-radius:11px; }}
-QLabel#pilltext {{ color:#c9c3b0; font-size:11px; }}
-QFrame#sidebar {{ background:#1b1d21; border-right:1px solid #2a2d33; }}
-QToolButton#nav {{ background:transparent; border:none; color:#8d8878; font-size:10px; padding:6px 2px; }}
-QToolButton#nav:checked {{ color:{YELLOW}; }}
-QToolButton#nav:hover {{ color:#f0ead6; }}
-QLabel#version {{ color:#5d5a52; font-size:10px; }}
-QFrame#group {{ background:rgba(27,29,33,235); border:1px solid #33373e; border-radius:6px; }}
-QLabel#grouplabel {{ color:#8d8878; font-size:10px; letter-spacing:1px; }}
-QComboBox {{ background:#24272c; color:#f0ead6; border:1px solid #3a3e45; border-radius:4px;
-            padding:3px 8px; min-width:140px; }}
-QComboBox:hover {{ border-color:{YELLOW}; }}
-QComboBox QAbstractItemView {{ background:#1d1f23; color:#f0ead6; selection-background-color:{YELLOW};
-            selection-color:#111; border:1px solid #3a3e45; }}
-QToolButton#flat {{ background:transparent; color:#d9d4c3; border:none; padding:3px 8px; font-size:13px; }}
-QToolButton#flat:hover {{ color:{YELLOW}; }}
-QCheckBox {{ color:#d9d4c3; spacing:6px; }}
-QCheckBox::indicator {{ width:14px; height:14px; border:1px solid #555; border-radius:3px; background:#24272c; }}
-QCheckBox::indicator:checked {{ background:{YELLOW}; border-color:{YELLOW}; }}
-QFrame#status {{ background:rgba(27,29,33,240); border:1px solid #33373e; border-radius:6px; }}
-QLabel#k {{ color:#9a9585; }}
-QLabel#v {{ color:#f0ead6; }}
-QLabel#coords {{ background:rgba(27,29,33,235); border:1px solid #33373e; border-radius:4px;
-            padding:4px 8px; color:#c9c3b0; font-size:11px; }}
-QWidget#settings {{ background:#141518; }}
-QLineEdit, QSpinBox {{ background:#24272c; color:#f0ead6; border:1px solid #3a3e45; border-radius:4px; padding:4px; }}
-QPushButton {{ background:#24272c; color:#f0ead6; border:1px solid #3a3e45; border-radius:4px; padding:5px 10px; }}
-QPushButton:hover {{ border-color:{YELLOW}; }}
-QMenu {{ background:#1d1f23; color:#f0ead6; border:1px solid #3a3e45; }}
-QMenu::item:selected {{ background:{YELLOW}; color:#111; }}
-"""
 
 
 def load_config() -> dict:
@@ -314,7 +280,6 @@ class MainWindow(QWidget):
         self._base_item = None
 
         self.setObjectName("root")
-        self.setStyleSheet(STYLE)
         self._build_ui()
         if not self.embedded:
             self.setWindowOpacity(float(self.cfg["opacity"]))
@@ -384,6 +349,7 @@ class MainWindow(QWidget):
 
         # --- sidebar
         side = QFrame(self, objectName="sidebar")
+        self.sidebar = side          # hidden in Tarkov Companion (its top bar has the tabs)
         side.setFixedWidth(62)
         sl = QVBoxLayout(side)
         sl.setContentsMargins(4, 8, 4, 8)
@@ -392,7 +358,7 @@ class MainWindow(QWidget):
         self.nav_set = QToolButton(side, objectName="nav", text="Settings", checkable=True)
         for b, kind in ((self.nav_map, "map"), (self.nav_set, "gear")):
             ic = QIcon()
-            ic.addPixmap(nav_icon(kind, "#8d8878").pixmap(40, 40), QIcon.Normal, QIcon.Off)
+            ic.addPixmap(nav_icon(kind, theme.MUTED).pixmap(40, 40), QIcon.Normal, QIcon.Off)
             ic.addPixmap(nav_icon(kind, YELLOW).pixmap(40, 40), QIcon.Normal, QIcon.On)
             b.setIcon(ic)
             b.setIconSize(QPixmap(20, 20).size())
@@ -438,7 +404,6 @@ class MainWindow(QWidget):
         tb.setSpacing(8)
 
         g1, l1 = self._group(self.toolbar)
-        l1.addWidget(QLabel("MAP", g1, objectName="grouplabel"))
         self.map_combo = QComboBox(g1, toolTip="Choose the map")
         self.map_combo.addItem("Auto (detect)", None)
         for k in sorted(self.maps, key=pretty):
@@ -484,7 +449,7 @@ class MainWindow(QWidget):
         sp.setContentsMargins(12, 8, 12, 10)
         sp.setSpacing(6)
         head = QHBoxLayout()
-        head.addWidget(QLabel("STATUS", self.status_panel, objectName="grouplabel"))
+        head.addWidget(QLabel("Status", self.status_panel, objectName="grouplabel"))
         head.addStretch(1)
         self.status_toggle = self._flat(self.status_panel, "", "Collapse / expand", self._toggle_status)
         head.addWidget(self.status_toggle)
@@ -533,21 +498,42 @@ class MainWindow(QWidget):
 
     def _build_settings(self):
         w = QWidget(self, objectName="settings")
+        self.settings_page = w
         lay = QVBoxLayout(w)
-        lay.setContentsMargins(24, 20, 24, 20)
-        title = QLabel("Settings", w)
-        title.setStyleSheet("font-size:18px;font-weight:700;color:#f0ead6;margin-bottom:8px")
-        lay.addWidget(title)
-        form = QFormLayout()
-        form.setVerticalSpacing(10)
-        form.setLabelAlignment(Qt.AlignLeft)
+        lay.setContentsMargins(28, 22, 28, 20)
+        lay.setSpacing(14)
+        card = QFrame(w, objectName="card")
+        self.settings_card = card
+        cv = QVBoxLayout(card)
+        cv.setContentsMargins(20, 18, 20, 18)
+        cv.setSpacing(12)
+        cv.addWidget(QLabel("Map", card, objectName="h2"))
+        g = QGridLayout()
+        g.setHorizontalSpacing(14)
+        g.setVerticalSpacing(12)
+        g.setColumnMinimumWidth(0, 220)
+        g.setColumnStretch(1, 1)
+        row = 0
+
+        def add(text, widget, hint=""):
+            nonlocal row
+            g.addWidget(QLabel(text, card), row, 0, Qt.AlignLeft | Qt.AlignVCenter)
+            if isinstance(widget, QHBoxLayout):
+                g.addLayout(widget, row, 1)
+            else:
+                g.addWidget(widget, row, 1, Qt.AlignLeft)
+            row += 1
+            if hint:
+                g.addWidget(QLabel(hint, card, objectName="hint"), row, 1)
+                row += 1
 
         def folder_row(key, placeholder):
-            row = QHBoxLayout()
-            edit = QLineEdit(self.cfg.get(key, ""), w)
+            r = QHBoxLayout()
+            r.setSpacing(8)
+            edit = QLineEdit(self.cfg.get(key, ""), card)
             edit.setPlaceholderText(placeholder)
             edit.editingFinished.connect(lambda: self._set_cfg(key, edit.text().strip()))
-            b = QPushButton("Browse…", w)
+            b = QPushButton("Browse…", card)
 
             def browse():
                 d = QFileDialog.getExistingDirectory(self, "Choose a folder", edit.text() or os.path.expanduser("~"))
@@ -555,37 +541,43 @@ class MainWindow(QWidget):
                     edit.setText(d)
                     self._set_cfg(key, d)
             b.clicked.connect(browse)
-            row.addWidget(edit, 1)
-            row.addWidget(b)
-            return row
+            r.addWidget(edit, 1)
+            r.addWidget(b)
+            return r
 
-        form.addRow("Screenshots folder", folder_row("screenshots_dir", ""))
-        form.addRow("Tarkov Logs folder", folder_row("logs_dir", "automatic detection"))
+        add("Screenshots folder", folder_row("screenshots_dir", ""),
+            "Take a screenshot in raid (Print Screen) and the map shows where you are.")
+        if not self.embedded:   # in Tarkov Companion the logs folder is set once, under Quests
+            add("Tarkov Logs folder", folder_row("logs_dir", "Automatic detection"),
+                "Takes effect the next time the app starts.")
 
-        tl = QSpinBox(w, minimum=1, maximum=500, value=int(self.cfg.get("trail_length", 30)))
+        tl = QSpinBox(card, minimum=1, maximum=500, value=int(self.cfg.get("trail_length", 30)))
         tl.valueChanged.connect(lambda v: self._set_cfg("trail_length", v))
-        tl.setMaximumWidth(120)
-        form.addRow("Trail length", tl)
-        ho = QSpinBox(w, minimum=-180, maximum=180, singleStep=90, value=int(self.cfg.get("heading_offset_deg", 0)))
+        tl.setSuffix("  positions")
+        tl.setFixedWidth(150)
+        add("Trail length", tl)
+        ho = QSpinBox(card, minimum=-180, maximum=180, singleStep=90, value=int(self.cfg.get("heading_offset_deg", 0)))
         ho.valueChanged.connect(lambda v: (self._set_cfg("heading_offset_deg", v), self._update_dynamic()))
-        ho.setMaximumWidth(120)
-        form.addRow("Arrow correction (°)", ho)
-        cb = QPushButton("Change color…", w)
-        cb.setMaximumWidth(220)
+        ho.setSuffix(" °")
+        ho.setFixedWidth(150)
+        add("Arrow correction", ho, "Only if your arrow points the wrong way.")
+        cb = QPushButton("Change color…", card)
         cb.clicked.connect(self._pick_color)
-        form.addRow("Arrow color", cb)
+        add("Arrow color", cb)
 
         def check(key, text, after=None):
-            c = QCheckBox(text, w, checked=bool(self.cfg.get(key)))
+            c = QCheckBox(text, card, checked=bool(self.cfg.get(key)))
             c.toggled.connect(lambda on: (self._set_cfg(key, bool(on)), after(on) if after else None))
             return c
-        form.addRow("", check("follow", "Recenter the map on each screenshot"))
-        form.addRow("", check("always_on_top", "Always on top of other windows", self._apply_on_top))
-        form.addRow("", check("delete_screenshots_after_read", "Delete screenshots after reading them"))
-        lay.addLayout(form)
-        note = QLabel("The logs folder takes effect the next time the app starts.", w)
-        note.setStyleSheet("color:#8d8878")
-        lay.addWidget(note)
+        opts = QVBoxLayout()
+        opts.setSpacing(10)
+        opts.addWidget(check("follow", "Recenter the map on each screenshot"))
+        opts.addWidget(check("always_on_top", "Keep the window on top of the game", self._apply_on_top))
+        opts.addWidget(check("delete_screenshots_after_read", "Delete screenshots after reading them"))
+        g.addWidget(QLabel("Options", card), row, 0, Qt.AlignLeft | Qt.AlignTop)
+        g.addLayout(opts, row, 1)
+        cv.addLayout(g)
+        lay.addWidget(card)
         lay.addStretch(1)
         return w
 
@@ -615,8 +607,8 @@ class MainWindow(QWidget):
 
     def _paint_color_btn(self):
         c = self.cfg.get("arrow_color", "#FFD400")
-        self.color_btn.setStyleSheet(f"QToolButton{{background:{c};border:1px solid #555;border-radius:3px}}"
-                                     "QToolButton:hover{border-color:#fff}")
+        self.color_btn.setStyleSheet(f"QToolButton{{background:{c};border:1px solid {theme.LINE_2};border-radius:9px}}"
+                                     f"QToolButton:hover{{border-color:{theme.TEXT_2}}}")
 
     def _pick_color(self):
         c = QColorDialog.getColor(QColor(self.cfg.get("arrow_color", "#FFD400")), self, "Arrow color")
@@ -1159,6 +1151,7 @@ def main():
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(True)
     app.setWindowIcon(make_icon())
+    theme.apply(app)
     w = MainWindow()
     w.show()
     if not w.maps:
