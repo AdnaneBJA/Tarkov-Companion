@@ -1,10 +1,12 @@
 """Tarkov Companion logo, drawn in code (sharp at every size, no image file needed).
 
 - make_icon()    : QIcon for the window, the taskbar and the system tray.
+- pixmap(size)   : the logo for the navigation rail.
 - python logo.py : regenerates icon.ico (used by build_exe.bat for the .exe icon).
 
-The drawing: the yellow navigation arrow (the map) and a blue check badge (the quests),
-in a dark rounded square with a yellow border.
+The drawing (design B "Field"): a stencil monogram, a square outline with "TC" in IBM Plex Mono
+Medium, on the olive-black background. Below 24 px the letters can't be read: the square
+outline with a filled sage inner square instead.
 """
 from __future__ import annotations
 
@@ -12,65 +14,72 @@ import os
 import struct
 import sys
 
-from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QTransform
+from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QRectF, Qt
+from PySide6.QtGui import QColor, QFont, QIcon, QImage, QPainter, QPen, QPixmap
 
-YELLOW = "#E8C547"
-ARROW = "#FFD400"
-BG = "#1b1d21"
-BLUE = "#6fb3ff"
-CREAM = "#f4efe0"
+INK = "#e4e2d6"      # TEXT
+SAGE = "#b4c29a"     # ACCENT
+BG = "#121410"       # window background
 SIZES = (16, 20, 24, 32, 40, 48, 64, 128, 256)
 HERE = os.path.dirname(os.path.abspath(__file__))
 ICO_PATH = os.path.join(HERE, "icon.ico")
+_fonts_loaded = False
 
 
-def draw(size: int) -> QImage:
-    """The logo at a given size (in pixels). Below 28 px, a simplified drawing."""
+def _load_font():
+    """The bundled IBM Plex Mono (theme.load_fonts), also when logo.py runs on its own."""
+    global _fonts_loaded
+    if not _fonts_loaded:
+        _fonts_loaded = True
+        try:
+            sys.path.insert(0, HERE)
+            import theme
+            theme.load_fonts()
+        except Exception:  # noqa: BLE001  (fallback font: still a readable monogram)
+            pass
+
+
+def draw(size: int, background: bool = True) -> QImage:
+    """The logo at a given size (in pixels). Below 24 px, the simplified drawing."""
+    _load_font()
     img = QImage(size, size, QImage.Format_ARGB32_Premultiplied)
     img.fill(Qt.transparent)
     p = QPainter(img)
     p.setRenderHint(QPainter.Antialiasing)
-    p.scale(size / 100.0, size / 100.0)           # draw on a 100 x 100 grid
-    small = size < 28
-
-    # Background: dark rounded square, yellow border
-    bw = 7 if small else 5
-    p.setPen(QPen(QColor(YELLOW), bw))
-    p.setBrush(QColor(BG))
-    m = bw / 2 + 1
-    p.drawRoundedRect(QRectF(m, m, 100 - 2 * m, 100 - 2 * m), 22, 22)
-
-    # Navigation arrow (the one showing your position on the map)
-    arrow = QPolygonF([QPointF(0, -34), QPointF(24, 30), QPointF(0, 17), QPointF(-24, 30)])
-    tr = QTransform()
-    if small:
-        tr.translate(50, 52)
-        tr.scale(1.12, 1.12)
+    p.setRenderHint(QPainter.TextAntialiasing)
+    stroke = max(1.0, round(size * 0.06 * 2) / 2)      # ~6 % of the size, on half pixels
+    half = stroke / 2
+    box = QRectF(half, half, size - stroke, size - stroke)
+    if background:
+        p.fillRect(QRectF(0, 0, size, size), QColor(BG))
+    pen = QPen(QColor(INK), stroke)
+    pen.setJoinStyle(Qt.MiterJoin)
+    p.setPen(pen)
+    p.setBrush(Qt.NoBrush)
+    p.drawRect(box)
+    if size < 24:
+        inner = size * 0.4
+        o = (size - inner) / 2
+        p.fillRect(QRectF(o, o, inner, inner), QColor(SAGE))
     else:
-        tr.translate(43, 50)
-        tr.scale(0.98, 0.98)
-    p.setPen(Qt.NoPen)
-    p.setBrush(QColor(ARROW))
-    p.drawPolygon(tr.map(arrow))
-
-    # "Quest done" badge: blue circle + check mark (left out when tiny, unreadable)
-    if not small:
-        c, r = QPointF(73, 73), 16
-        p.setPen(QPen(QColor(BG), 5))              # dark ring separating the badge from the arrow
-        p.setBrush(QColor(BLUE))
-        p.drawEllipse(c, r, r)
-        check = QPainterPath(QPointF(c.x() - 8, c.y() + 0.5))
-        check.lineTo(c.x() - 2.5, c.y() + 6.5)
-        check.lineTo(c.x() + 8.5, c.y() - 6.5)
-        pen = QPen(QColor(CREAM), 5)
-        pen.setCapStyle(Qt.RoundCap)
-        pen.setJoinStyle(Qt.RoundJoin)
-        p.setPen(pen)
-        p.setBrush(Qt.NoBrush)
-        p.drawPath(check)
+        f = QFont()
+        f.setFamilies(["IBM Plex Mono", "Cascadia Mono", "Consolas"])
+        f.setWeight(QFont.Medium)
+        f.setPixelSize(max(6, round(size * 0.42)))
+        f.setLetterSpacing(QFont.PercentageSpacing, 96)
+        p.setFont(f)
+        p.setPen(QColor(INK))
+        p.drawText(QRectF(0, 0, size, size), Qt.AlignCenter, "TC")
     p.end()
     return img
+
+
+def pixmap(size: int, dpr: float = 1.0) -> QPixmap:
+    """The logo for the navigation rail (transparent around the square, sharp on high-DPI screens)."""
+    px = max(1, round(size * dpr))
+    pm = QPixmap.fromImage(draw(px, background=False))
+    pm.setDevicePixelRatio(dpr)
+    return pm
 
 
 def make_icon() -> QIcon:

@@ -37,10 +37,10 @@ os.environ.setdefault("TQ_CONFIG", os.path.join(QUESTS_DIR, "config.json"))
 COMPANION_CONFIG = os.environ.get("TC_CONFIG", os.path.join(BASE, "companion.json"))
 sys.path[:0] = [MAPPER_DIR, QUESTS_DIR]
 
-from PySide6.QtCore import QRect, Qt, QTimer  # noqa: E402
-from PySide6.QtGui import QImageReader, QKeySequence, QShortcut  # noqa: E402
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QFrame, QHBoxLayout, QLabel, QMenu,  # noqa: E402
-                               QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QSystemTrayIcon,
+from PySide6.QtCore import QRect, QSize, Qt, QTimer  # noqa: E402
+from PySide6.QtGui import QActionGroup, QColor, QImageReader, QKeySequence, QPainter, QShortcut  # noqa: E402
+from PySide6.QtWidgets import (QAbstractButton, QApplication, QButtonGroup, QFrame, QHBoxLayout,  # noqa: E402
+                               QLabel, QMenu, QPushButton, QScrollArea, QStackedWidget, QSystemTrayIcon,
                                QVBoxLayout, QWidget)
 
 import logo  # noqa: E402
@@ -84,9 +84,52 @@ class _TallBody(QWidget):
             self.updateGeometry()     # the height needed depends on the width
 
 
+class NavButton(QAbstractButton):
+    """Rail item: 16px line icon, label, optional count (Plex Mono, sage) on the right.
+    Selected = SURFACE_3 background + TEXT_HI; others MUTED, TEXT on hover."""
+
+    def __init__(self, text: str, icon: str, parent=None):
+        super().__init__(parent)
+        self.setText(text)
+        self.icon_name = icon
+        self.count: int | None = None
+        self.setCheckable(True)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFixedHeight(36)
+        self.setAttribute(Qt.WA_Hover)
+        self._font = theme.font(14)
+        self._mono = theme.font(12, mono=True)
+
+    def set_count(self, n: int | None):
+        self.count = n
+        self.update()
+
+    def sizeHint(self):
+        return QSize(172, 36)
+
+    def paintEvent(self, _ev):
+        p = QPainter(self)
+        r = self.rect()
+        if self.isChecked():
+            p.fillRect(r, QColor(theme.SURFACE_3))
+            color = theme.TEXT_HI
+        else:
+            color = theme.TEXT if self.underMouse() else theme.MUTED
+        theme.draw_icon(p, self.icon_name, 10, (r.height() - 16) / 2, color)
+        p.setPen(QColor(color))
+        p.setFont(self._font)
+        p.drawText(r.adjusted(36, 0, -10, 0), Qt.AlignVCenter | Qt.AlignLeft, self.text())
+        if self.count:
+            p.setPen(QColor(theme.ACCENT))
+            p.setFont(self._mono)
+            p.drawText(r.adjusted(36, 0, -10, 0), Qt.AlignVCenter | Qt.AlignRight, f"{self.count:02d}")
+        p.end()
+
+
 class Companion(QWidget):
-    # One tab bar for the whole app. Quest tabs are pages of quests_app.Main.
+    # One navigation rail for the whole app. Quest tabs are pages of quests_app.Main.
     TABS = ["Map", "My quests", "Shared", "Squad", "Settings"]
+    ICONS = ["map", "quests", "shared", "squad", "settings"]
     MAP, MINE, SHARED, SQUAD, SETTINGS = range(5)
 
     def __init__(self):
@@ -103,56 +146,27 @@ class Companion(QWidget):
         q = self.quests_page
         q.on_go = self._quests_asked
         q.on_stats = self._quest_stats
-        # Their own navigation is replaced by the tab bar below
+        # Their own navigation is replaced by the rail below
         self.map_page.sidebar.hide()
         q.sidebar.hide()
-        for t in q._titles:
-            t.hide()
 
-        outer = QVBoxLayout(self)
+        outer = QHBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
+        outer.addWidget(self._rail())
 
-        bar = QFrame(self, objectName="companionbar")
-        bl = QHBoxLayout(bar)
-        bl.setContentsMargins(16, 0, 14, 0)
-        bl.setSpacing(0)
-        ico = QLabel(bar)
-        ico.setPixmap(logo.make_icon().pixmap(22, 22))
-        bl.addWidget(ico)
-        bl.addSpacing(10)
-        bl.addWidget(QLabel(APP_NAME, bar, objectName="companiontitle"))
-        bl.addSpacing(26)
-        self.tabs = QButtonGroup(self)
-        self.tabs.setExclusive(True)
-        for i, name in enumerate(self.TABS):
-            b = QPushButton(name, bar, objectName="tab", checkable=True)
-            b.setCursor(Qt.PointingHandCursor)
-            b.setToolTip(f"Ctrl+{i + 1}")
-            self.tabs.addButton(b, i)
-            bl.addWidget(b, 0, Qt.AlignBottom)
-            QShortcut(QKeySequence(f"Ctrl+{i + 1}"), self, activated=lambda i=i: self.show_tab(i))
-        self.tabs.idClicked.connect(self.show_tab)
-        bl.addStretch(1)
-        # Game mode (quest tabs only)
-        self.mode_seg = q.mode_seg
-        for b in self.mode_seg.group.buttons():
-            b.setStyleSheet("")
-            b.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
-        bl.addWidget(self.mode_seg, 0, Qt.AlignVCenter)
-        bl.addSpacing(14)
-        # The mapper's status pill (screenshots / Tarkov running): visible on every tab
-        bl.addWidget(self.map_page.status_pill, 0, Qt.AlignVCenter)
-        bar.setFixedHeight(50)
-        outer.addWidget(bar)
-
-        self._quest_stats(int(q.active_lbl.text() or 0), getattr(q, "logs_text", ""), "")
+        self._quest_stats(int(q.active_lbl.text() or 0), getattr(q, "logs_text", ""),
+                          getattr(q, "logs_state", ""))
 
         self.stack = QStackedWidget(self)
         self.stack.addWidget(self.map_page)
         self.stack.addWidget(q)
         self.stack.addWidget(self._settings_page())
         outer.addWidget(self.stack, 1)
+        # Raid line of the rail footer (from the map's log watcher), every second
+        self._rail_timer = QTimer(self, timeout=self._refresh_rail, interval=1000)
+        self._rail_timer.start()
+        self._refresh_rail()
 
         mcfg = self.map_page.cfg
         if mcfg.get("always_on_top"):
@@ -162,17 +176,143 @@ class Companion(QWidget):
         self.show_tab(int(self.cfg.get("tab", 0)))
         self._setup_tray()
 
+    # ------------------------------------------------------------- rail
+    def _rail(self) -> QFrame:
+        """Left navigation: logo + wordmark, the five pages, then MODE / LOGS / RAID / MAP."""
+        q = self.quests_page
+        rail = QFrame(self, objectName="rail")
+        rail.setFixedWidth(196)
+        v = QVBoxLayout(rail)
+        v.setContentsMargins(12, 18, 12, 16)
+        v.setSpacing(4)
+
+        head = QHBoxLayout()
+        head.setContentsMargins(8, 0, 8, 22)
+        head.setSpacing(10)
+        ico = QLabel(rail)
+        ico.setPixmap(logo.pixmap(26, self.devicePixelRatioF()))
+        ico.setFixedSize(26, 26)
+        head.addWidget(ico, 0, Qt.AlignVCenter)
+        words = QVBoxLayout()
+        words.setSpacing(0)
+        words.addWidget(QLabel("Tarkov", rail, objectName="wordmark1"))
+        words.addWidget(QLabel("Companion", rail, objectName="wordmark2"))
+        head.addLayout(words)
+        head.addStretch(1)
+        v.addLayout(head)
+
+        self.tabs = QButtonGroup(self)
+        self.tabs.setExclusive(True)
+        for i, (name, icon) in enumerate(zip(self.TABS, self.ICONS)):
+            b = NavButton(name, icon, rail)
+            b.setToolTip(f"Ctrl+{i + 1}")
+            self.tabs.addButton(b, i)
+            v.addWidget(b)
+            QShortcut(QKeySequence(f"Ctrl+{i + 1}"), self, activated=lambda i=i: self.show_tab(i))
+        self.tabs.idClicked.connect(self.show_tab)
+        v.addStretch(1)
+
+        line = QFrame(rail, objectName="railsep")
+        line.setFixedHeight(1)
+        v.addWidget(line)
+        v.addSpacing(10)
+        foot = QVBoxLayout()
+        foot.setContentsMargins(8, 0, 8, 0)
+        foot.setSpacing(8)
+
+        def row(key: str, value: QWidget):
+            h = QHBoxLayout()
+            h.setSpacing(8)
+            h.addWidget(QLabel(key, rail, objectName="railkey"))
+            h.addStretch(1)
+            h.addWidget(value)
+            foot.addLayout(h)
+            return value
+
+        # Game mode (PvP / Seasonal / PvE): click for a small menu; drives the quests' own selector
+        self.mode_seg = q.mode_seg
+        self.mode_btn = row("MODE", QPushButton("", rail, objectName="railbtn"))
+        self.mode_btn.setCursor(Qt.PointingHandCursor)
+        self.mode_btn.setToolTip("Game mode of your quests (click to change)")
+        self.mode_btn.clicked.connect(self._mode_menu)
+        self.mode_seg.changed.connect(lambda *_: self._refresh_mode())
+        self.logs_val = row("LOGS", QLabel("—", rail, objectName="railval"))
+        self.raid_val = row("RAID", QLabel("—", rail, objectName="railval"))
+        self.watch_key = QLabel("MAP", rail, objectName="railkey")
+        self.watch_val = QLabel("—", rail, objectName="railval")
+        h = QHBoxLayout()
+        h.addWidget(self.watch_key)
+        h.addStretch(1)
+        h.addWidget(self.watch_val)
+        foot.addLayout(h)
+        v.addLayout(foot)
+        self._refresh_mode()
+        return rail
+
+    def _mode_menu(self):
+        m = QMenu(self)
+        grp = QActionGroup(m)
+        for i, mode in enumerate(quests_app.MODES):
+            a = m.addAction(quests_app.MODE_LABEL[mode])
+            a.setCheckable(True)
+            a.setChecked(i == self.mode_seg.index())
+            grp.addAction(a)
+            a.triggered.connect(lambda _=False, i=i: self.mode_seg.group.button(i).click())
+        m.exec(self.mode_btn.mapToGlobal(self.mode_btn.rect().bottomLeft()))
+
+    def _refresh_mode(self):
+        mode = quests_app.MODES[self.mode_seg.index()]
+        self.mode_btn.setText(quests_app.MODE_SHORT[mode].upper())
+
+    @staticmethod
+    def _set_val(lbl: QLabel, text: str, state: str = "", tip: str = ""):
+        """Rail footer value; state "" / accent / warn / muted (a word, never a coloured dot)."""
+        if lbl.text() != text:
+            lbl.setText(text)
+        lbl.setToolTip(tip)
+        if (lbl.property("state") or "") != state:
+            lbl.setProperty("state", state)
+            lbl.style().unpolish(lbl)
+            lbl.style().polish(lbl)
+
+    def _refresh_rail(self):
+        mp = self.map_page
+        raid = getattr(getattr(mp, "logwatch", None), "raid", None)
+        if raid is not None and raid.state not in (raid.IDLE, raid.ENDED):
+            text = mapper.pretty(raid.map).upper() if raid.map else "IN RAID"
+            el = raid.elapsed()
+            if el is not None:
+                m, s = divmod(int(el), 60)
+                h, m = divmod(m, 60)
+                text += f" {h}:{m:02d}:{s:02d}" if h else f" {m:02d}:{s:02d}"
+            self._set_val(self.raid_val, text, "accent", f"Raid {raid.state}")
+        else:
+            self._set_val(self.raid_val, "—", "muted", "Not in a raid")
+        key, val, state, tip = getattr(mp, "watch_state", ("MAP", "—", "muted", ""))
+        if self.watch_key.text() != key:
+            self.watch_key.setText(key)
+        self._set_val(self.watch_val, val, state, tip)
+
     def _settings_page(self) -> QScrollArea:
         """Map and quest settings on one page: Game logs, Map, Quest data, Privacy."""
         q = self.quests_page
         qs = q.stack.widget(3)          # the quests' own settings page: its cards are moved here
         cards = [c for c in qs.findChildren(QFrame, options=Qt.FindDirectChildrenOnly)
                  if c.objectName() == "card"]
+        if not cards:                   # the cards sit in the page's padded top part
+            cards = [c for c in qs.findChildren(QFrame) if c.objectName() == "card"]
         order = cards[:1] + [self.map_page.settings_card] + cards[1:]
         body = _TallBody(objectName="scrollbody")
         v = QVBoxLayout(body)
         v.setContentsMargins(28, 22, 28, 22)
         v.setSpacing(14)
+        titles = QVBoxLayout()
+        titles.setSpacing(2)
+        titles.addWidget(QLabel(f"{APP_NAME.upper()}  ·  MAP  ·  QUESTS  ·  PRIVACY", body,
+                                objectName="pagecaption"))
+        titles.addWidget(QLabel("Settings", body, objectName="h1"))
+        v.addLayout(titles)
+        v.addSpacing(4)
         for c in order:
             c.setMaximumWidth(980)
             v.addWidget(c)
@@ -196,7 +336,6 @@ class Companion(QWidget):
         else:
             self.stack.setCurrentIndex(0 if i == self.MAP else 2)
         self.tabs.button(i).setChecked(True)
-        self.mode_seg.setVisible(i in (self.MINE, self.SHARED, self.SQUAD))
         self.cfg["tab"] = i
 
     def _quests_asked(self, page: int):
@@ -204,10 +343,14 @@ class Companion(QWidget):
         if not self._syncing:
             self.show_tab(self.SETTINGS if page == 3 else self.MINE + page)
 
-    def _quest_stats(self, active: int, logs_text: str, _color: str):
+    def _quest_stats(self, active: int, logs_text: str, state: str):
+        """Active count on the "My quests" rail item, logs state in the rail footer."""
         b = self.tabs.button(self.MINE)
-        b.setText(f"My quests  {active}" if active else "My quests")
+        b.set_count(active or None)
         b.setToolTip(f"{active} active quests  ·  {logs_text}\nCtrl+{self.MINE + 1}")
+        word, look = {"ok": ("LINKED", ""), "empty": ("NO QUESTS", "muted"),
+                      "missing": ("NOT FOUND", "warn")}.get(state, ("—", "muted"))
+        self._set_val(self.logs_val, word, look, logs_text)
 
     # ------------------------------------------------------------- window
     def _restore_geometry(self):

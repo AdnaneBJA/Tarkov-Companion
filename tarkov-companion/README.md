@@ -1,7 +1,8 @@
 # Tarkov Companion
 
 Tarkov Mapper (live position on the map) and Shared Quests (quest tracker with
-friends) in one window. Switch with the **Map | Quests** tabs at the top.
+friends) in one window. Switch pages with the rail on the left (Map, My quests, Shared,
+Squad, Settings; Ctrl+1…5).
 
 ## Run it (development)
 
@@ -34,6 +35,7 @@ files (name, friends' codes, folders, window position): your friend starts fresh
 | `quests/` | quests tab: `quests_app.py` (UI), `quests_core.py`, `setup_quests.py` (download) |
 | `quests/config.json`, `data/quests.json` | quest profile/friends and downloaded quest list |
 | `companion.json` | window position and last tab |
+| `theme.py`, `logo.py`, `fonts/` | the look (design B "Field"): palette, stylesheet, logo, IBM Plex fonts (OFL) |
 
 Tests: `python -m unittest discover -s tarkov_mapper/tests` and
 `python -m unittest discover -s quests/tests`.

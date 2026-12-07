@@ -37,11 +37,10 @@ CACHE = os.environ.get("TM_CACHE", os.path.join(HERE, "maps_cache"))
 CONFIG_PATH = os.environ.get("TM_CONFIG", os.path.join(HERE, "config.json"))
 K = 8.0  # scene units per projection unit
 
-YELLOW = "#E8C547"
-GREEN = "#3ecf6e"
-ORANGE = "#e8a23c"
-RED = "#e05a4f"
-TRAIL = "#6fb3ff"
+# Design B "Field": sage is the only accent (see theme.py)
+ACCENT = theme.ACCENT
+WARN = theme.WARN
+OLD_ARROW_COLOR = "#FFD400"     # the previous default: a config still holding it gets the new one
 
 DEFAULT_CONFIG = {
     "screenshots_dir": os.path.join(os.path.expanduser("~"), "Documents", "Escape from Tarkov", "Screenshots"),
@@ -50,7 +49,7 @@ DEFAULT_CONFIG = {
     "geometry": None,            # [x, y, width, height], saved automatically
     "follow": False,             # True = recenter the map on each screenshot
     "show_trail": True,
-    "arrow_color": "#FFD400",
+    "arrow_color": ACCENT,
     "trail_length": 30,
     "heading_offset_deg": 0,     # adjust if the arrow points the wrong way
     "delete_screenshots_after_read": False,
@@ -60,8 +59,9 @@ DEFAULT_CONFIG = {
     "show_transits": True,
 }
 
-EXTRACT_COLORS = {"PMC": "#4ade80", "Scav": "#f5b942", "Shared": "#5fb4ff", "PMC/Scav": "#e8e2cf"}
-TRANSIT_COLOR = "#c084fc"
+# Muted tones that sit with the palette (same meanings as before)
+EXTRACT_COLORS = {"PMC": "#9fc08a", "Scav": "#d39a7c", "Shared": "#8fb3c4", "PMC/Scav": "#e4e2d6"}
+TRANSIT_COLOR = "#b8a7c9"
 
 
 
@@ -72,7 +72,13 @@ def load_config() -> dict:
             cfg.update(json.load(fh))
     except (OSError, ValueError):
         pass
+    if str(cfg.get("arrow_color", "")).upper() == OLD_ARROW_COLOR:
+        cfg["arrow_color"] = ACCENT     # never picked by hand: follow the new default
     return cfg
+
+
+def arrow_color(cfg: dict) -> str:
+    return cfg.get("arrow_color") or ACCENT
 
 
 def save_config(cfg: dict):
@@ -169,18 +175,8 @@ def tarkov_running() -> bool | None:
 
 
 def make_icon() -> QIcon:
-    pm = QPixmap(64, 64)
-    pm.fill(Qt.transparent)
-    p = QPainter(pm)
-    p.setRenderHint(QPainter.Antialiasing)
-    p.setBrush(QColor(28, 30, 34))
-    p.setPen(QPen(QColor(YELLOW), 4))
-    p.drawRoundedRect(4, 4, 56, 56, 12, 12)
-    p.setBrush(QColor("#FFD400"))
-    p.setPen(Qt.NoPen)
-    p.drawPolygon(QPolygonF([QPointF(32, 12), QPointF(46, 50), QPointF(32, 41), QPointF(18, 50)]))
-    p.end()
-    return QIcon(pm)
+    import logo           # Tarkov Companion's logo (one folder up, next to theme.py)
+    return logo.make_icon()
 
 
 def nav_icon(kind: str, color: str) -> QIcon:
@@ -219,7 +215,7 @@ class MapView(QGraphicsView):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
-        self.setBackgroundBrush(QColor(20, 21, 24))
+        self.setBackgroundBrush(QColor(theme.BG))
         self.setFrameShape(QGraphicsView.NoFrame)
         self.setMouseTracking(True)
         self.zoom = 1.0
@@ -332,10 +328,11 @@ class MainWindow(QWidget):
         pl = QHBoxLayout(pill)
         pl.setContentsMargins(9, 3, 11, 3)
         pl.setSpacing(6)
-        self.dot = QLabel(pill)
-        self.dot.setFixedSize(8, 8)
-        pl.addWidget(self.dot)
+        self.dot = QLabel(pill)          # kept for older callers; status is written in words
+        self.dot.hide()
         self.pill_text = QLabel("Starting…", pill, objectName="pilltext")
+        # (key, value, state, tooltip) for Tarkov Companion's rail: e.g. ("SHOTS", "WATCHING", "", path)
+        self.watch_state = ("MAP", "STARTING", "muted", "")
         pl.addWidget(self.pill_text)
         tl.addWidget(pill)
         tl.addStretch(1)
@@ -359,7 +356,7 @@ class MainWindow(QWidget):
         for b, kind in ((self.nav_map, "map"), (self.nav_set, "gear")):
             ic = QIcon()
             ic.addPixmap(nav_icon(kind, theme.MUTED).pixmap(40, 40), QIcon.Normal, QIcon.Off)
-            ic.addPixmap(nav_icon(kind, YELLOW).pixmap(40, 40), QIcon.Normal, QIcon.On)
+            ic.addPixmap(nav_icon(kind, theme.TEXT_HI).pixmap(40, 40), QIcon.Normal, QIcon.On)
             b.setIcon(ic)
             b.setIconSize(QPixmap(20, 20).size())
             b.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
@@ -416,7 +413,9 @@ class MainWindow(QWidget):
         l2.addWidget(self._flat(g2, "−", "Zoom out", lambda: self.view.zoom_by(0.8)))
         l2.addWidget(self._flat(g2, "+", "Zoom in", lambda: self.view.zoom_by(1.25)))
         l2.addWidget(self._flat(g2, "Fit", "Show the whole map", self._fit_map))
-        l2.addWidget(self._flat(g2, "◎", "Center on my position", self._recenter))
+        center = self._flat(g2, "", "Center on my position", self._recenter)
+        center.setIcon(theme.line_icon("target", theme.TEXT_2))
+        l2.addWidget(center)
         tb.addWidget(g2)
 
         g3, l3 = self._group(self.toolbar)
@@ -433,7 +432,7 @@ class MainWindow(QWidget):
 
         g4, l4 = self._group(self.toolbar)
         self.extract_cb = QCheckBox("Extracts", g4, checked=bool(self.cfg.get("show_extracts", True)),
-                                    toolTip="Green = PMC · Orange = Scav · Blue = shared/co-op · White = PMC and Scav")
+                                    toolTip="Green = PMC · Rust = Scav · Blue-grey = shared/co-op · White = PMC and Scav")
         self.extract_cb.toggled.connect(lambda on: self._toggle_layer("extracts", on))
         self.transit_cb = QCheckBox("Transits", g4, checked=bool(self.cfg.get("show_transits", True)),
                                     toolTip="Passages to another map")
@@ -449,7 +448,7 @@ class MainWindow(QWidget):
         sp.setContentsMargins(12, 8, 12, 10)
         sp.setSpacing(6)
         head = QHBoxLayout()
-        head.addWidget(QLabel("Status", self.status_panel, objectName="grouplabel"))
+        head.addWidget(QLabel("STATUS", self.status_panel, objectName="grouplabel"))
         head.addStretch(1)
         self.status_toggle = self._flat(self.status_panel, "", "Collapse / expand", self._toggle_status)
         head.addWidget(self.status_toggle)
@@ -465,14 +464,17 @@ class MainWindow(QWidget):
                                           ("raid", "Raid"), ("raidtime", "Raid time"),
                                           ("extracts", "Extracts"), ("time", "Last screenshot"),
                                           ("count", "Screenshots read")]):
-            grid.addWidget(QLabel(label, self.status_body, objectName="k"), i, 0)
+            grid.addWidget(QLabel(label.upper(), self.status_body, objectName="k"), i, 0)
             val = QLabel("—", self.status_body, objectName="v")
             val.setAlignment(Qt.AlignRight)
+            if key in ("pos", "heading", "raidtime", "time", "count"):
+                val.setProperty("num", True)        # numbers in Plex Mono
             grid.addWidget(val, i, 1)
             self.status_vals[key] = val
         sp.addWidget(self.status_body)
         self.status_body.setVisible(bool(self.cfg.get("status_open", True)))
-        self.status_toggle.setText("⌄" if self.cfg.get("status_open", True) else "⌃")
+        self.status_toggle.setIcon(theme.line_icon("down" if self.cfg.get("status_open", True) else "up",
+                                                   theme.MUTED, 12))
 
         self.coords = QLabel("x —   z —", v, objectName="coords")
         self._place_floating()
@@ -492,7 +494,7 @@ class MainWindow(QWidget):
     def _toggle_status(self):
         on = not self.status_body.isVisible()
         self.status_body.setVisible(on)
-        self.status_toggle.setText("⌄" if on else "⌃")
+        self.status_toggle.setIcon(theme.line_icon("down" if on else "up", theme.MUTED, 12))
         self._set_cfg("status_open", on)
         QTimer.singleShot(0, self._place_floating)
 
@@ -606,12 +608,12 @@ class MainWindow(QWidget):
         win.show()
 
     def _paint_color_btn(self):
-        c = self.cfg.get("arrow_color", "#FFD400")
-        self.color_btn.setStyleSheet(f"QToolButton{{background:{c};border:1px solid {theme.LINE_2};border-radius:9px}}"
+        c = arrow_color(self.cfg)
+        self.color_btn.setStyleSheet(f"QToolButton{{background:{c};border:1px solid {theme.LINE_3};border-radius:0}}"
                                      f"QToolButton:hover{{border-color:{theme.TEXT_2}}}")
 
     def _pick_color(self):
-        c = QColorDialog.getColor(QColor(self.cfg.get("arrow_color", "#FFD400")), self, "Arrow color")
+        c = QColorDialog.getColor(QColor(arrow_color(self.cfg)), self, "Arrow color")
         if c.isValid():
             self._set_cfg("arrow_color", c.name())
             self._paint_color_btn()
@@ -639,17 +641,22 @@ class MainWindow(QWidget):
         running = tarkov_running()
         if running is False:
             self.logwatch.raid.end()  # game closed: the raid is necessarily over
+        # Problems are written as words (rust when something is wrong), never as a coloured dot
         if not self.maps:
-            color, text = RED, "No maps downloaded"
+            state, text = ("MAPS", "MISSING", "warn"), "No maps downloaded"
         elif not os.path.isdir(d):
-            color, text = RED, f"Folder not found: {d}"
+            state, text = ("SHOTS", "NOT FOUND", "warn"), f"Folder not found: {d}"
         elif running is False:
-            color, text = ORANGE, "Waiting for Tarkov…"
+            state, text = ("GAME", "NOT RUNNING", "muted"), "Waiting for Tarkov…"
         else:
-            color, text = GREEN, f"Watching {d}"
-        self.dot.setStyleSheet(f"background:{color};border-radius:4px")
+            state, text = ("SHOTS", "WATCHING", ""), f"Watching {d}"
+        self._set_watch(*state, text, d)
+
+    def _set_watch(self, key: str, value: str, state: str, text: str, tip: str = ""):
+        self.watch_state = (key, value, state, f"{text}\n{tip}" if tip and tip not in text else text)
         self.pill_text.setText(text)
-        self.pill_text.setToolTip(d)
+        self.pill_text.setToolTip(tip)
+        self.pill_text.setStyleSheet(f"color:{WARN}" if state == "warn" else "")
 
     def _refresh_status(self):
         if not hasattr(self, "status_vals"):
@@ -677,7 +684,7 @@ class MainWindow(QWidget):
             sv["extracts"].setStyleSheet("")
         else:
             sv["extracts"].setText("no data for this map")
-            sv["extracts"].setStyleSheet(f"color:{RED}")
+            sv["extracts"].setStyleSheet(f"color:{WARN}")
         self._refresh_raid()
         QTimer.singleShot(0, self._place_floating)
 
@@ -946,7 +953,7 @@ class MainWindow(QWidget):
             x, _, z = m["p"]
             px, py = mi.projection.project(x, z)
             if cat == "extracts":
-                color = QColor(EXTRACT_COLORS.get(m.get("s"), "#E8C547"))
+                color = QColor(EXTRACT_COLORS.get(m.get("s"), theme.TEXT))
                 tip = f"Extract {m.get('s', '')} · {m.get('n', '')}"
             else:
                 color = QColor(TRANSIT_COLOR)
@@ -958,40 +965,35 @@ class MainWindow(QWidget):
             self._marker_items[cat].append(g)
 
     def _poi(self, x, y, color, text, square=False):
-        """Pin (drawn here) + name in capitals under the pin."""
+        """Square marker (colour fill, 1px BG outline, glyph in BG) + name in capitals under it.
+        square=True: transit (two opposite arrows); otherwise extract (door + exit arrow)."""
         g = QGraphicsItemGroup()
-        pin = QPainterPath()
-        pin.moveTo(0, 0)
-        pin.cubicTo(-4, -8, -12, -13, -12, -22)
-        pin.arcTo(-12, -34, 24, 24, 180, -180)
-        pin.cubicTo(12, -13, 4, -8, 0, 0)
-        body = QGraphicsPathItem(pin)
-        body.setBrush(QColor(32, 34, 40))
-        body.setPen(QPen(color, 2.5))
+        bg = QColor(theme.BG)
+        body = QGraphicsRectItem(-9, -9, 18, 18)
+        body.setBrush(color)
+        body.setPen(QPen(bg, 1))
         g.addToGroup(body)
         glyph = QPainterPath()
         if square:  # transit: two opposite arrows
-            glyph.moveTo(-6, -25); glyph.lineTo(5, -25); glyph.moveTo(2, -28); glyph.lineTo(5, -25); glyph.lineTo(2, -22)
-            glyph.moveTo(6, -19); glyph.lineTo(-5, -19); glyph.moveTo(-2, -22); glyph.lineTo(-5, -19); glyph.lineTo(-2, -16)
+            glyph.moveTo(-5, -3); glyph.lineTo(5, -3); glyph.moveTo(2, -6); glyph.lineTo(5, -3); glyph.lineTo(2, 0)
+            glyph.moveTo(5, 3); glyph.lineTo(-5, 3); glyph.moveTo(-2, 0); glyph.lineTo(-5, 3); glyph.lineTo(-2, 6)
         else:  # extract: door + exit arrow
-            glyph.addRect(-6, -29, 7, 13)
-            glyph.moveTo(-1, -22); glyph.lineTo(7, -22); glyph.moveTo(4, -25); glyph.lineTo(7, -22); glyph.lineTo(4, -19)
+            glyph.addRect(-5, -6, 6, 12)
+            glyph.moveTo(-1, 0); glyph.lineTo(6, 0); glyph.moveTo(3, -3); glyph.lineTo(6, 0); glyph.lineTo(3, 3)
         gi = QGraphicsPathItem(glyph)
-        gpen = QPen(QColor(240, 236, 225), 1.8)
-        gpen.setCapStyle(Qt.RoundCap)
-        gpen.setJoinStyle(Qt.RoundJoin)
+        gpen = QPen(bg, 1.6)
+        gpen.setCapStyle(Qt.SquareCap)
+        gpen.setJoinStyle(Qt.MiterJoin)
         gi.setPen(gpen)
         g.addToGroup(gi)
         if text:
-            f = QFont()
-            f.setPixelSize(12)
-            f.setBold(True)
+            f = theme.font(12, "semibold")
             path = QPainterPath()
             path.addText(0, 0, f, text.upper())
             br = path.boundingRect()
-            path.translate(-br.width() / 2 - br.x(), 16 - br.y() - br.height())
+            path.translate(-br.width() / 2 - br.x(), 24 - br.y() - br.height())
             outline = QGraphicsPathItem(path)
-            outline.setPen(QPen(QColor(10, 10, 12, 235), 3.5, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            outline.setPen(QPen(QColor(18, 20, 16, 235), 3.5, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
             g.addToGroup(outline)
             label = QGraphicsPathItem(path)
             label.setBrush(color)
@@ -1026,7 +1028,9 @@ class MainWindow(QWidget):
             it = self._add_image(scene, layer, 1.0, z=1)
             if it:
                 self._dyn_items.append(it)
-        color = QColor(self.cfg.get("arrow_color", "#FFD400"))
+        color = QColor(arrow_color(self.cfg))
+        trail = QColor(theme.ACCENT)
+        trail.setAlphaF(0.6)                 # trail: sage at 60 %
         if self.cfg.get("show_trail", True):
             pts = [mi.projection.project(p.x, p.z) for k, p in self.trail if k == key]
             if len(pts) >= 2:
@@ -1034,16 +1038,16 @@ class MainWindow(QWidget):
                 for px, py in pts[1:]:
                     path.lineTo(px * K, py * K)
                 line = QGraphicsPathItem(path)
-                pen = QPen(QColor(TRAIL), 2, Qt.DashLine)
+                pen = QPen(trail, 2, Qt.DashLine)
                 pen.setCosmetic(True)  # same thickness at any zoom
                 line.setPen(pen)
                 line.setZValue(4)
                 scene.addItem(line)
                 self._dyn_items.append(line)
             for px, py in pts[:-1]:
-                dot = QGraphicsEllipseItem(-3.5, -3.5, 7, 7)
-                dot.setBrush(QColor(TRAIL))
-                dot.setPen(QPen(QColor(10, 10, 10, 200), 1))
+                dot = QGraphicsRectItem(-3, -3, 6, 6)
+                dot.setBrush(trail)
+                dot.setPen(QPen(QColor(theme.BG), 1))
                 dot.setFlag(dot.GraphicsItemFlag.ItemIgnoresTransformations)
                 dot.setPos(px * K, py * K)
                 dot.setZValue(5)
@@ -1066,7 +1070,7 @@ class MainWindow(QWidget):
         halo.setPen(Qt.NoPen)
         arrow = QGraphicsPolygonItem(QPolygonF([QPointF(0, -14), QPointF(9, 10), QPointF(0, 5), QPointF(-9, 10)]))
         arrow.setBrush(QBrush(color))
-        arrow.setPen(QPen(QColor(10, 10, 10), 1.5))
+        arrow.setPen(QPen(QColor(theme.BG), 1.5))
         arrow.setRotation(heading)
         g.addToGroup(halo)
         g.addToGroup(arrow)
@@ -1132,8 +1136,7 @@ def first_run_download(w: "MainWindow"):
     timer = QTimer(w)
 
     def check():
-        w.dot.setStyleSheet(f"background:{ORANGE};border-radius:4px")
-        w.pill_text.setText("Downloading maps… " + cap.last[:80])
+        w._set_watch("MAPS", "DOWNLOADING", "muted", "Downloading maps… " + cap.last[:80])
         if state["done"]:
             timer.stop()
             if state["err"] and not os.path.exists(os.path.join(CACHE, "maps_index.json")):

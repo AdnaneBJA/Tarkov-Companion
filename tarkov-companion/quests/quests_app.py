@@ -17,15 +17,15 @@ import time
 from collections import Counter
 from datetime import datetime
 
-from PySide6.QtCore import QDate, QObject, QPoint, QRect, QSize, Qt, QThread, QTimer, QUrl, Signal
-from PySide6.QtGui import (QAction, QBrush, QColor, QDesktopServices, QFont, QFontDatabase, QGuiApplication,
-                           QIcon, QImage, QImageReader, QKeySequence, QPainter, QPixmap, QShortcut)
+from PySide6.QtCore import QDate, QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtGui import (QAction, QBrush, QColor, QDesktopServices, QFont, QFontMetrics, QGuiApplication,
+                           QIcon, QImage, QImageReader, QKeySequence, QPainter, QPen, QPixmap, QShortcut)
 from PySide6.QtWidgets import (
     QApplication, QButtonGroup, QCheckBox, QDateEdit, QDialog, QFileDialog, QFrame, QGraphicsScene,
     QGraphicsView, QGridLayout,
     QHBoxLayout, QHeaderView, QLabel, QLayout, QLineEdit, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
-    QSizePolicy, QSplitter, QStackedWidget, QTextBrowser, QTreeWidget, QTreeWidgetItem,
-    QVBoxLayout, QWidget,
+    QSizePolicy, QSplitter, QSplitterHandle, QStackedWidget, QStyle, QStyledItemDelegate, QStyleOptionViewItem,
+    QTextBrowser, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -43,10 +43,27 @@ QUESTS_FILE = setup_quests.QUESTS_FILE
 
 # --- Colors (see theme.py) -----------------------------------------------------
 BG, PANEL, PANEL2, LINE = theme.BG, theme.SURFACE, theme.SURFACE_2, theme.LINE
-TEXT, TEXT_2, MUTED, DIM = theme.TEXT, theme.TEXT_2, theme.MUTED, theme.DIM
-ACCENT, ACCENT_TEXT = theme.ACCENT, theme.ACCENT_TEXT
-YELLOW, BLUE, GREEN, RED, GREY = theme.ACCENT, theme.BLUE, theme.GREEN, theme.RED, theme.GREY
-STATUS_COLOR = {qc.ACTIVE: YELLOW, qc.AVAILABLE: BLUE, qc.DONE: GREEN, qc.FAILED: RED, qc.LOCKED: GREY}
+TEXT, TEXT_HI, TEXT_2, MUTED, DIM = theme.TEXT, theme.TEXT_HI, theme.TEXT_2, theme.MUTED, theme.DIM
+ACCENT, WARN = theme.ACCENT, theme.WARN
+
+# Status = a small square tag (Plex Mono 10px, 1px border), never a coloured dot.
+# kind -> (text, border, fill, text colour)
+TAG = {
+    qc.ACTIVE: ("ACTIVE", theme.ACCENT, None, theme.ACCENT_SOFT),
+    qc.AVAILABLE: ("READY", theme.LINE_3, None, theme.TEXT_2),
+    qc.DONE: ("DONE", theme.LINE, None, theme.DIM),
+    qc.LOCKED: ("LOCKED", theme.LINE, None, theme.DIM),
+    qc.FAILED: ("FAILED", theme.WARN_EDGE, None, theme.WARN),
+    "": ("—", theme.LINE, None, theme.DIM),                                # friend: not active / ready
+    "raid": ("IN RAID", None, theme.ACCENT, theme.ON_ACCENT),
+    "edge": ("", theme.ACCENT_EDGE, None, theme.EDGE_TEXT),                 # outlined tag, detail panel
+}
+NAME_COLOR = {qc.ACTIVE: theme.TEXT_HI, qc.AVAILABLE: theme.TEXT, qc.DONE: theme.DIM,
+              qc.LOCKED: theme.LOCKED_TEXT, qc.FAILED: theme.TEXT_2}
+STATUS_ROLE = Qt.UserRole + 2    # this cell shows a status tag
+COUNT_ROLE = Qt.UserRole + 3     # group header: count on the right
+PIN_ROLE = Qt.UserRole + 4       # quest picked for this raid: sage bar on the row's left edge
+EDIT_ROLE = Qt.UserRole + 5      # status corrected by hand: small EDIT next to the tag
 MODE_LABEL = {"regular": "PvP", "seasonal": "PvP seasonal", "pve": "PvE"}
 MODE_SHORT = {"regular": "PvP", "seasonal": "Seasonal", "pve": "PvE"}   # sidebar buttons
 MODES = list(MODE_LABEL)
@@ -56,6 +73,176 @@ QUEST_DATA_MODE = {"seasonal": "regular"}
 ANY_MAP, MULTI_MAP, RAID_GROUP = "__any__", "__multi__", "__raid__"
 
 UI_FONT, HEAD_FONT, MONO_FONT = theme.UI_FONT, theme.HEAD_FONT, theme.MONO_FONT
+
+
+# --- Tags and boxes, drawn in code (list delegate and detail panel share them) ------
+def tag_font() -> QFont:
+    return theme.font(10, mono=True)
+
+
+def tag_size(text: str, fm: QFontMetrics) -> QSize:
+    return QSize(fm.horizontalAdvance(text) + 12, fm.height() + 6)
+
+
+def paint_tag(p: QPainter, x: float, y: float, text: str, kind: str, font: QFont) -> int:
+    """Square tag with its top-left corner at (x, y); returns its width."""
+    _t, edge, fill, fg = TAG.get(kind, TAG[""])
+    sz = tag_size(text, QFontMetrics(font))
+    r = QRectF(x, y, sz.width(), sz.height())
+    p.save()
+    p.setRenderHint(QPainter.Antialiasing, False)
+    if fill:
+        p.fillRect(r, QColor(fill))
+    if edge:
+        p.setPen(QPen(QColor(edge), 1))
+        p.setBrush(Qt.NoBrush)
+        p.drawRect(r.adjusted(0, 0, -1, -1))
+    p.setPen(QColor(fg))
+    p.setFont(font)
+    p.drawText(r, Qt.AlignCenter, text)
+    p.restore()
+    return sz.width()
+
+
+def tag_image(text: str, kind: str, dpr: float, gap: int = 6) -> QImage:
+    """A tag as an image for the detail panel (a transparent gap on its right)."""
+    f = tag_font()
+    sz = tag_size(text, QFontMetrics(f))
+    img = QImage(int((sz.width() + gap) * dpr), int(sz.height() * dpr), QImage.Format_ARGB32_Premultiplied)
+    img.setDevicePixelRatio(dpr)
+    img.fill(Qt.transparent)
+    p = QPainter(img)
+    paint_tag(p, 0, 0, text, kind, f)
+    p.end()
+    return img
+
+
+def box_image(state: str, dpr: float) -> QImage:
+    """Objective box, 12px square: done = sage fill + check, active = sage border, else LINE_3."""
+    w, h = 22, 18
+    img = QImage(int(w * dpr), int(h * dpr), QImage.Format_ARGB32_Premultiplied)
+    img.setDevicePixelRatio(dpr)
+    img.fill(Qt.transparent)
+    p = QPainter(img)
+    r = QRectF(0, 3, 12, 12)
+    if state == "done":
+        p.fillRect(r, QColor(ACCENT))
+        p.setRenderHint(QPainter.Antialiasing)
+        pen = QPen(QColor(theme.ON_ACCENT), 1.5)
+        p.setPen(pen)
+        p.drawPolyline([QPointF(2.8, 9.2), QPointF(5.2, 11.6), QPointF(9.4, 6.6)])
+    else:
+        p.setPen(QPen(QColor(ACCENT if state == "active" else theme.LINE_3), 1))
+        p.drawRect(r.adjusted(0, 0, -1, -1))
+    p.end()
+    return img
+
+
+class QuestDelegate(QStyledItemDelegate):
+    """Quest lists: group headers (Plex Mono label left, count right, LINE under it), 38px rows
+    with a LINE_ROW separator, status cells drawn as tags, the raid pin as a 3px sage bar."""
+
+    def __init__(self, tree: QTreeWidget, label_x: int):
+        super().__init__(tree)
+        self.tree = tree
+        self.label_x = label_x            # group label lines up with the quest names
+        self.mono = theme.font(11, mono=True)
+        self.tagf = tag_font()
+        self.tag_fm = QFontMetrics(self.tagf)
+
+    @staticmethod
+    def is_group(index) -> bool:
+        return not index.parent().isValid() and index.data(Qt.UserRole + 1) is not None
+
+    def sizeHint(self, option, index):
+        s = super().sizeHint(option, index)
+        if self.is_group(index):
+            return QSize(s.width(), 34)
+        st = index.data(STATUS_ROLE)
+        if st is not None:
+            w = tag_size(TAG.get(st, TAG[""])[0], self.tag_fm).width() + 14
+            if index.data(EDIT_ROLE):
+                w += self.tag_fm.horizontalAdvance("EDIT") + 8
+            s.setWidth(w)
+        return QSize(s.width(), 38)
+
+    def paint(self, p: QPainter, option, index):
+        r = option.rect
+        if self.is_group(index):
+            if option.state & QStyle.State_Selected:
+                p.fillRect(r, QColor(theme.SURFACE_3))
+            p.save()
+            p.setFont(self.mono)
+            p.setPen(QColor(MUTED))
+            text_r = r.adjusted(self.label_x, 6, -28, 0)
+            p.drawText(text_r, Qt.AlignVCenter | Qt.AlignLeft, str(index.data(Qt.DisplayRole) or "").upper())
+            count = str(index.data(COUNT_ROLE) or "")
+            p.drawText(text_r, Qt.AlignVCenter | Qt.AlignRight, count.upper())
+            # collapse chevron, right edge
+            cx, cy = r.right() - 16, r.center().y() + 3
+            p.setRenderHint(QPainter.Antialiasing)
+            p.setPen(QPen(QColor(DIM), 1.2))
+            if self.tree.isExpanded(index):
+                p.drawPolyline([QPointF(cx - 3.5, cy - 2), QPointF(cx, cy + 1.5), QPointF(cx + 3.5, cy - 2)])
+            else:
+                p.drawPolyline([QPointF(cx - 1.5, cy - 4), QPointF(cx + 2, cy - 0.5), QPointF(cx - 1.5, cy + 3)])
+            p.restore()
+            p.fillRect(r.left(), r.bottom(), r.width(), 1, QColor(LINE))
+            return
+        st = index.data(STATUS_ROLE)
+        if st is not None:
+            opt = QStyleOptionViewItem(option)
+            self.initStyleOption(opt, index)
+            opt.text = ""
+            style = opt.widget.style() if opt.widget else QApplication.style()
+            style.drawPrimitive(QStyle.PE_PanelItemViewItem, opt, p, opt.widget)
+            text = TAG.get(st, TAG[""])[0]
+            h = tag_size(text, self.tag_fm).height()
+            x = r.left() + 6
+            x += paint_tag(p, x, r.top() + (r.height() - h) // 2, text, st, self.tagf)
+            if index.data(EDIT_ROLE):
+                p.save()
+                p.setFont(self.tagf)
+                p.setPen(QColor(DIM))
+                p.drawText(QRect(x + 8, r.top(), 60, r.height()), Qt.AlignVCenter | Qt.AlignLeft, "EDIT")
+                p.restore()
+        else:
+            super().paint(p, option, index)
+        if index.column() == 0 and index.data(PIN_ROLE):
+            p.fillRect(r.left(), r.top(), 3, r.height(), QColor(ACCENT))
+        p.fillRect(r.left(), r.bottom(), r.width(), 1, QColor(theme.LINE_ROW))
+
+
+class QuestTree(QTreeWidget):
+    """Flat quest list: no indentation, no branch arrows (a click on a group header folds it)."""
+
+    def __init__(self, label_x: int = 10):
+        super().__init__()
+        self.setRootIsDecorated(False)
+        self.setIndentation(0)
+        self.setExpandsOnDoubleClick(False)
+        self.setUniformRowHeights(False)
+        self.setItemDelegate(QuestDelegate(self, label_x))
+        self.itemClicked.connect(self._fold)
+
+    def _fold(self, it: QTreeWidgetItem, _col: int):
+        if it.parent() is None and it.data(0, Qt.UserRole + 1) is not None:
+            it.setExpanded(not it.isExpanded())
+
+
+class _LineHandle(QSplitterHandle):
+    """Splitter handle drawn as the detail panel's 1px left border (the rest stays BG)."""
+
+    def paintEvent(self, _ev):
+        p = QPainter(self)
+        p.fillRect(self.rect(), QColor(BG))
+        p.fillRect(self.width() - 1, 0, 1, self.height(), QColor(LINE))
+        p.end()
+
+
+class LineSplitter(QSplitter):
+    def createHandle(self):
+        return _LineHandle(self.orientation(), self)
 
 
 def load_config() -> dict:
@@ -208,7 +395,11 @@ class DetailBrowser(QTextBrowser):
         self.img_w = 0
         self.on_link = None            # fn(browser, QUrl)
         self.on_rewidth = None         # fn(browser)
+        self.btn_bar = None            # "Mark completed" / "Wiki guide" under the panel
+        self.done_btn = None
+        self.wiki_btn = None
         self._cache: dict[str, QImage] = {}
+        self.document().setDocumentMargin(4)
         self.setOpenLinks(False)
         self.anchorClicked.connect(lambda u: self.on_link and self.on_link(self, u))
         self._rt = QTimer(self)
@@ -235,14 +426,22 @@ class DetailBrowser(QTextBrowser):
         img.fill(QColor(PANEL2))
         p = QPainter(img)
         p.setPen(QColor(MUTED))
-        f = QFont(UI_FONT)
-        f.setPixelSize(14)
-        p.setFont(f)
+        p.setFont(theme.font(13))
         p.drawText(QRect(0, 0, w, h), Qt.AlignCenter, "Loading picture…")
         p.end()
         return img
 
     def loadResource(self, rtype, url):
+        if url.scheme() in ("tctag", "tcbox"):     # status tags and objective boxes, drawn in code
+            key = f"{url.toString()}@{self.devicePixelRatioF()}"
+            if key not in self._cache:
+                dpr = self.devicePixelRatioF()
+                if url.scheme() == "tcbox":
+                    self._cache[key] = box_image(url.path(), dpr)
+                else:
+                    kind, _sep, text = url.path().partition("/")
+                    self._cache[key] = tag_image(text.replace("_", " "), kind, dpr)
+            return self._cache[key]
         if url.scheme() != "guideimg":
             return super().loadResource(rtype, url)
         key = url.toString()
@@ -367,8 +566,8 @@ class ImageViewer(QDialog):
 
 # --- Small widgets -------------------------------------------------------------
 def caps(text: str, obj: str = "caption", _spacing: float = 0) -> QLabel:
-    """Small label in front of a control ("Trader", "Group by"). Sentence case."""
-    lb = QLabel(text)
+    """Small label in front of a control ("TRADER", "GROUP BY"): Plex Mono, uppercase."""
+    lb = QLabel(text.upper())
     lb.setObjectName(obj)
     return lb
 
@@ -497,7 +696,7 @@ class ChipBar(QWidget):
         h.setSpacing(10)
         t = caps(title)
         t.setFixedWidth(62)
-        t.setContentsMargins(0, 6, 0, 0)
+        t.setContentsMargins(0, 7, 0, 0)
         h.addWidget(t, 0, Qt.AlignTop)
         self.box = QWidget()
         self.box.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
@@ -531,8 +730,9 @@ class ChipBar(QWidget):
         self._keys = []
         self._labels.update({k: lab for k, lab, _n in items})
         for i, (k, lab, n) in enumerate([("", "All", total)] + items):
-            b = QPushButton(f"{lab}  {n}")
+            b = QPushButton(f"{lab.upper()}  {n}")
             b.setObjectName("chip")
+            b.setFixedHeight(28)
             b.setCheckable(True)
             b.setCursor(Qt.PointingHandCursor)
             b.setChecked(k in self.values if k else not self.values)
@@ -566,38 +766,17 @@ class FilterBar(QWidget):
         st = cfg["filters"].get(key) or {}
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0)
-        v.setSpacing(10)
+        v.setSpacing(8)
 
-        row = QHBoxLayout()
-        row.setSpacing(12)
+        # The search box goes in the page header (the page places it); the chips and options here
         self.search = QLineEdit()
         self.search.setObjectName("search")
-        self.search.setPlaceholderText("Search quests, traders or maps…   (Ctrl+F)")
+        self.search.setPlaceholderText("Search quests, traders, maps")
+        self.search.setToolTip("Search quests, traders or maps (Ctrl+F)")
         self.search.setClearButtonEnabled(True)
+        self.search.setFixedSize(260, 34)
+        self.search.addAction(theme.line_icon("search", MUTED, 14), QLineEdit.LeadingPosition)
         self.search.textChanged.connect(lambda _text: self.changed.emit())
-        row.addWidget(self.search, 1)
-        row.addSpacing(4)
-        self.kappa = QCheckBox("Kappa only")
-        self.kappa.setChecked(bool(st.get("kappa")))
-        self.kappa.setToolTip(
-            "Quests needed for the Kappa container (the Collector quest), as listed by tarkov.dev.\n"
-            "Since patch 1.1 Collector needs level 40, loyalty level 4 with every trader, Fence\n"
-            "reputation 3 and only a few quest chains (Chemical, Sew it Good, The Tarkov Shooter,\n"
-            "Shooter Born in Heaven): most side quests are no longer required.")
-        self.kappa.toggled.connect(self._save)
-        row.addWidget(self.kappa)
-        self.extra = None
-        if extra:
-            self.extra = QCheckBox(extra)
-            self.extra.setChecked(bool(st.get("extra", True)))
-            self.extra.toggled.connect(self._save)
-            row.addWidget(self.extra)
-        row.addSpacing(10)
-        row.addWidget(caps("Group by"))
-        self.group = Segmented(["Trader", "Map"], int(st.get("group", 0)))
-        self.group.changed.connect(self._save)
-        row.addWidget(self.group)
-        v.addLayout(row)
 
         self.traders = ChipBar("Trader")
         self.traders.values = self._picked(st, "traders", "trader")
@@ -607,6 +786,44 @@ class FilterBar(QWidget):
         self.maps.values = self._picked(st, "maps", "map")
         self.maps.changed.connect(lambda: self._chip_clicked(self.maps, 1))
         v.addWidget(self.maps)
+
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        row.addSpacing(72)                     # lines up with the chips
+        self.kappa = QPushButton("KAPPA")
+        self.kappa.setObjectName("chip")
+        self.kappa.setCheckable(True)
+        self.kappa.setFixedHeight(28)
+        self.kappa.setCursor(Qt.PointingHandCursor)
+        self.kappa.setChecked(bool(st.get("kappa")))
+        self.kappa.setToolTip(
+            "Quests needed for the Kappa container (the Collector quest), as listed by tarkov.dev.\n"
+            "Since patch 1.1 Collector needs level 40, loyalty level 4 with every trader, Fence\n"
+            "reputation 3 and only a few quest chains (Chemical, Sew it Good, The Tarkov Shooter,\n"
+            "Shooter Born in Heaven): most side quests are no longer required.")
+        self.kappa.toggled.connect(self._save)
+        row.addWidget(self.kappa)
+        vs = QFrame()
+        vs.setObjectName("vsep")
+        vs.setFixedSize(1, 28)
+        row.addSpacing(6)
+        row.addWidget(vs)
+        row.addSpacing(6)
+        row.addWidget(caps("Group by"))
+        row.addSpacing(4)
+        self.group = Segmented(["TRADER", "MAP"], int(st.get("group", 0)))
+        self.group.changed.connect(self._save)
+        row.addWidget(self.group)
+        self.extra = None
+        if extra:
+            row.addSpacing(14)
+            self.extra = QCheckBox(extra)
+            self.extra.setChecked(bool(st.get("extra", True)))
+            self.extra.toggled.connect(self._save)
+            row.addWidget(self.extra)
+        row.addStretch(1)
+        self.opts = row                        # pages add their own options on the right
+        v.addLayout(row)
 
     @staticmethod
     def _picked(st: dict, key: str, old_key: str) -> list[str]:
@@ -814,9 +1031,8 @@ class Main(QWidget):
 
         self.nav = QButtonGroup(self)
         self.nav.setExclusive(True)
-        icons = ["◆", "⬢", "●", "⚙"]
         for i, name in enumerate(self.PAGES):
-            b = QPushButton(f"{icons[i]}    {name}")
+            b = QPushButton(name)
             b.setObjectName("nav")
             b.setCheckable(True)
             b.setCursor(Qt.PointingHandCursor)
@@ -831,17 +1047,16 @@ class Main(QWidget):
         stats.setContentsMargins(20, 0, 20, 0)
         stats.setSpacing(0)
         self.active_lbl = label("0", "statnum")
-        self.active_lbl.setStyleSheet(f"color:{YELLOW}")
         stats.addWidget(self.active_lbl)
         stats.addWidget(caps("Active quests", "statlbl", 1.2))
         v.addLayout(stats)
         v.addSpacing(16)
         v.addWidget(sep())
         v.addSpacing(12)
-        self.logs_dot = label("", "hint")
-        self.logs_dot.setContentsMargins(20, 0, 20, 0)
-        self.logs_dot.setWordWrap(True)
-        v.addWidget(self.logs_dot)
+        self.logs_lbl = label("", "hint")         # logs state, in words (standalone window only)
+        self.logs_lbl.setContentsMargins(20, 0, 20, 0)
+        self.logs_lbl.setWordWrap(True)
+        v.addWidget(self.logs_lbl)
         return sb
 
     def go(self, i: int):
@@ -861,35 +1076,46 @@ class Main(QWidget):
         fb.search.selectAll()
 
     # --------------------------------------------------------------- pages
-    def _page(self, title: str, sub_attr: str):
+    def _page(self, title: str, sub_attr: str, bleed: bool = False):
+        """Page: Plex Mono caption above a 26px title (the caption is the page's "sub" label),
+        then the page's content. bleed=True: the caller adds a full-width list under the header."""
         w = QWidget()
         w.setObjectName("page")
-        v = QVBoxLayout(w)
-        v.setContentsMargins(28, 22, 28, 20)
+        outer = QVBoxLayout(w)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        top = QWidget()
+        top.setObjectName("pagetop")
+        v = QVBoxLayout(top)
+        v.setContentsMargins(28, 22, 28, 14 if bleed else 20)
         v.setSpacing(14)
         head = QHBoxLayout()
+        head.setSpacing(16)
+        titles = QVBoxLayout()
+        titles.setSpacing(2)
+        sub = label("", "pagecaption")
+        setattr(self, sub_attr, sub)
+        titles.addWidget(sub)
         h1 = label(title, "h1")
         self._titles.append(h1)
-        head.addWidget(h1)
-        head.addSpacing(12)
-        sub = label("", "sub")
-        setattr(self, sub_attr, sub)
-        head.addWidget(sub, 0, Qt.AlignBottom)
+        titles.addWidget(h1)
+        head.addLayout(titles)
         head.addStretch(1)
         v.addLayout(head)
+        outer.addWidget(top, 0 if bleed else 1)
+        w.outer = outer
         return w, v
 
-    def _quest_tree(self, headers):
-        tr = QTreeWidget()
-        tr.setHeaderLabels(headers)
+    def _quest_tree(self, headers, map_col: int = 1, checks: bool = False):
+        tr = QuestTree(label_x=30 if checks else 10)
+        tr.setHeaderLabels([h.upper() for h in headers])
         tr.setAlternatingRowColors(False)
-        tr.setUniformRowHeights(True)
-        tr.setRootIsDecorated(True)
-        tr.setIndentation(14)
         tr.header().setStretchLastSection(False)
         tr.header().setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         tr.setTextElideMode(Qt.ElideRight)
-        self._cols(tr, 1 if len(headers) == 3 else 2)
+        if checks:   # first header label over the quest names (after the tick box)
+            tr.header().setStyleSheet("QHeaderView::section:first { padding-left:29px; }")
+        self._cols(tr, map_col)
         return tr
 
     def _cols(self, tr: QTreeWidget, map_col: int):
@@ -907,35 +1133,97 @@ class Main(QWidget):
         d.setMinimumWidth(300)
         return d
 
+    def _detail_panel(self, browser: DetailBrowser, mark_done: bool) -> QFrame:
+        """Detail panel (SURFACE): the quest text, then "Mark completed" / "Wiki guide" at the bottom."""
+        panel = QFrame()
+        panel.setObjectName("detailpanel")
+        pv = QVBoxLayout(panel)
+        pv.setContentsMargins(0, 0, 0, 0)
+        pv.setSpacing(0)
+        pv.addWidget(browser, 1)
+        bar = QWidget()
+        bl = QHBoxLayout(bar)
+        bl.setContentsMargins(26, 12, 26, 22)
+        bl.setSpacing(8)
+        if mark_done:
+            b = QPushButton("Mark completed")
+            b.setObjectName("primary")
+            b.setFixedHeight(36)
+            b.setCursor(Qt.PointingHandCursor)
+            b.setToolTip("Mark completed (and its prerequisites): a manual correction, like the right-click menu")
+            b.clicked.connect(lambda: browser.qid and self.set_manual(browser.qid, qc.MANUAL_DONE))
+            bl.addWidget(b)
+            browser.done_btn = b
+        b = QPushButton("Wiki guide")
+        b.setObjectName("secondary")
+        b.setFixedHeight(36)
+        b.setCursor(Qt.PointingHandCursor)
+        b.setToolTip("Open this quest on the wiki")
+        b.clicked.connect(lambda: self._open_wiki(browser.qid))
+        bl.addWidget(b)
+        bl.addStretch(1)
+        browser.wiki_btn = b
+        browser.btn_bar = bar
+        bar.hide()                       # shown with a quest
+        pv.addWidget(bar)
+        panel.setMinimumWidth(300)
+        return panel
+
+    def _open_wiki(self, qid):
+        t = self.tasks.get(qid) if qid else None
+        if t and t.wiki:
+            QDesktopServices.openUrl(QUrl(t.wiki))
+
     def _splitter(self, a, b):
-        sp = QSplitter(Qt.Horizontal)
-        sp.setHandleWidth(12)
+        sp = LineSplitter(Qt.Horizontal)
+        sp.setHandleWidth(5)
+        sp.setChildrenCollapsible(False)
         sp.addWidget(a)
         sp.addWidget(b)
         sp.setStretchFactor(0, 1)
-        sp.setStretchFactor(1, 1)
-        sp.setSizes([600, 540])   # right panel wide enough for the guide images
+        sp.setStretchFactor(1, 0)
+        sp.setSizes([10_000, 400])   # detail panel: 400px to start with, drag to widen
         return sp
 
+    def _list_area(self, page: QWidget, tree: QTreeWidget, panel: QFrame, hint: str = ""):
+        """Full-width list + detail panel under the page header, with a LINE on top."""
+        line = sep()
+        page.outer.addWidget(line)
+        left = QWidget()
+        lv = QVBoxLayout(left)
+        lv.setContentsMargins(0, 0, 0, 0)
+        lv.setSpacing(0)
+        lv.addWidget(tree, 1)
+        if hint:
+            h = label(hint, "footnote")
+            h.setWordWrap(True)
+            h.setContentsMargins(28, 8, 28, 10)
+            lv.addWidget(h)
+        page.outer.addWidget(self._splitter(left, panel), 1)
+
     def _page_mine(self):
-        w, v = self._page("My quests", "mine_sub")
+        w, v = self._page("My quests", "mine_sub", bleed=True)
         head = v.itemAt(0).layout()
-        self.raid_only = QCheckBox("Show this raid only")
-        self.raid_only.setChecked(bool(self.cfg.get("raid_only")))
-        self.raid_only.setToolTip("Hide everything except the quests you ticked for this raid")
-        self.raid_only.toggled.connect(self._raid_only_changed)
-        head.addWidget(self.raid_only, 0, Qt.AlignBottom)
-        head.addSpacing(10)
-        self.raid_clear = QPushButton("Clear raid")
-        self.raid_clear.setToolTip("Untick every quest of this raid")
-        self.raid_clear.clicked.connect(self.clear_raid)
-        head.addWidget(self.raid_clear, 0, Qt.AlignBottom)
         self.mine_fb = FilterBar(self.cfg, "mine")
         if not self.cfg["filters"].get("mine"):   # carry over the v0.1 settings
             self.mine_fb.kappa.setChecked(bool(self.cfg.get("kappa")))
         self.mine_fb.changed.connect(self._filters_changed)
+        head.addWidget(self.mine_fb.search, 0, Qt.AlignBottom)
+        self.raid_only = QCheckBox("This raid only")
+        self.raid_only.setChecked(bool(self.cfg.get("raid_only")))
+        self.raid_only.setToolTip("Hide everything except the quests you ticked for this raid")
+        self.raid_only.toggled.connect(self._raid_only_changed)
+        self.mine_fb.opts.addWidget(self.raid_only)
+        self.mine_fb.opts.addSpacing(10)
+        self.raid_clear = QPushButton("Clear raid")
+        self.raid_clear.setObjectName("secondary")
+        self.raid_clear.setFixedHeight(28)
+        self.raid_clear.setStyleSheet("padding:0 12px;")
+        self.raid_clear.setToolTip("Untick every quest of this raid")
+        self.raid_clear.clicked.connect(self.clear_raid)
+        self.mine_fb.opts.addWidget(self.raid_clear)
         v.addWidget(self.mine_fb)
-        self.mine_tree = self._quest_tree(["Quest", "Map", "Level"])
+        self.mine_tree = self._quest_tree(["Quest", "Map", "Lvl", "Status"], map_col=1, checks=True)
         self.mine_tree.setContextMenuPolicy(Qt.CustomContextMenu)
         self.mine_tree.customContextMenuRequested.connect(self._mine_menu)
         self.mine_tree.currentItemChanged.connect(lambda cur, _p: self.show_detail(cur, self.mine_detail))
@@ -944,13 +1232,14 @@ class Main(QWidget):
         self.mine_detail = self._detail("Select a quest to see its objectives.\n\n"
                                         "Tick a quest to add it to this raid.\n"
                                         "Right-click a quest to mark it completed, active or to do.")
-        v.addWidget(self._splitter(self.mine_tree, self.mine_detail), 1)
-        v.addWidget(label("Tick a quest (or press Space) to add it to this raid: it is pinned at the top.   "
-                          "Right-click to correct a status.   ✎ = your manual correction.", "hint"))
+        self._list_area(w, self.mine_tree, self._detail_panel(self.mine_detail, mark_done=True),
+                        "Tick a quest (or press Space) to add it to this raid: it gets a sage bar and is pinned "
+                        "at the top.   Right-click to correct a status.   EDIT = your manual correction.")
         return w
 
     def _page_common(self):
-        w, v = self._page("Shared", "common_sub")
+        w, v = self._page("Shared", "common_sub", bleed=True)
+        head = v.itemAt(0).layout()
         self.common_summary = label("", "banner")
         self.common_summary.setWordWrap(True)
         v.addWidget(self.common_summary)
@@ -959,11 +1248,12 @@ class Main(QWidget):
             self.common_fb.extra.setChecked(bool(self.cfg.get("common_available", True)))
             self.common_fb.group.setIndex(int(self.cfg.get("group_by", 0)))
         self.common_fb.changed.connect(self._filters_changed)
+        head.addWidget(self.common_fb.search, 0, Qt.AlignBottom)
         v.addWidget(self.common_fb)
         self.common_tree = self._quest_tree(["Quest", "Map", "Me"])
         self.common_tree.currentItemChanged.connect(lambda cur, _p: self.show_detail(cur, self.common_detail))
         self.common_detail = self._detail("Select a quest to see its objectives and everyone's status.")
-        v.addWidget(self._splitter(self.common_tree, self.common_detail), 1)
+        self._list_area(w, self.common_tree, self._detail_panel(self.common_detail, mark_done=False))
         return w
 
     def _page_friends(self):
@@ -988,7 +1278,7 @@ class Main(QWidget):
         self.code_box = QPlainTextEdit()
         self.code_box.setReadOnly(True)
         self.code_box.setFixedHeight(76)
-        self.code_box.setFont(QFont(MONO_FONT, 10))
+        self.code_box.setObjectName("code")
         cv.addWidget(self.code_box)
         r = QHBoxLayout()
         b = QPushButton("Copy my code")
@@ -1015,7 +1305,7 @@ class Main(QWidget):
         self.paste_box = QPlainTextEdit()
         self.paste_box.setPlaceholderText("TQ2.…")
         self.paste_box.setFixedHeight(76)
-        self.paste_box.setFont(QFont(MONO_FONT, 10))
+        self.paste_box.setObjectName("code")
         cv.addWidget(self.paste_box)
         r = QHBoxLayout()
         b = QPushButton("Add / update")
@@ -1043,7 +1333,8 @@ class Main(QWidget):
         v.addSpacing(6)
         v.addLayout(head)
         self.friends_tree = QTreeWidget()
-        self.friends_tree.setHeaderLabels(["Friend", "Mode", "Active", "Ready", "Done", "Code from"])
+        self.friends_tree.setObjectName("squad")
+        self.friends_tree.setHeaderLabels(["FRIEND", "MODE", "ACTIVE", "READY", "DONE", "CODE FROM"])
         self.friends_tree.setRootIsDecorated(False)
         self.friends_tree.setAlternatingRowColors(False)
         self.friends_tree.header().setSectionResizeMode(0, QHeaderView.Stretch)
@@ -1233,30 +1524,33 @@ class Main(QWidget):
                 self.save_config()
         self.active_lbl.setText(str(sum(1 for s in self.status.values() if s == qc.ACTIVE)))
         n_logs = len(self.log_status)
-        dot = GREEN if n_logs else (YELLOW if self.events else RED)
+        state = "ok" if n_logs else ("empty" if self.events else "missing")
         m = MODE_LABEL.get(self.mode)
         txt = (f"{n_logs} quests read from {m} logs" if n_logs else
                f"No {m} quests in your logs yet" if self.events else "Tarkov logs not found")
-        self.logs_text = txt
-        self.logs_dot.setText(f"<span style='color:{dot}'>●</span>&nbsp; {txt}")
+        self.logs_text, self.logs_state = txt, state
+        self.logs_lbl.setText(txt)
+        self.logs_lbl.setStyleSheet(f"color:{WARN}" if state == "missing" else "")
         if self.on_stats:
-            self.on_stats(int(self.active_lbl.text()), txt, dot)
+            self.on_stats(int(self.active_lbl.text()), txt, state)
         self.fill_mine()
         self.fill_common()
         self._queue_prefetch()
 
     # ------------------------------------------------------- My quests
     def _status_item(self, item: QTreeWidgetItem, col: int, st: str, manual: bool = False):
-        item.setText(col, "●  " + qc.STATUS_LABEL.get(st, "—") + ("  ✎" if manual else ""))
-        item.setForeground(col, QBrush(QColor(STATUS_COLOR.get(st, GREY))))
+        """Status cell: drawn as a tag by QuestDelegate (EDIT next to it = corrected by hand)."""
+        item.setText(col, "")
+        item.setData(col, STATUS_ROLE, st or "")
+        item.setData(col, EDIT_ROLE, bool(manual))
+        item.setToolTip(col, qc.STATUS_LABEL.get(st, "Not active or ready")
+                        + ("  (corrected by hand)" if manual else ""))
 
     def _group_item(self, tree, key: str, title: str, count: str, collapsed: set) -> QTreeWidgetItem:
-        g = QTreeWidgetItem([f"{title}   ·   {count}"])
-        f = QFont(UI_FONT)
-        f.setPointSize(10)
-        f.setWeight(QFont.DemiBold)
-        g.setFont(0, f)
-        g.setForeground(0, QBrush(QColor(ACCENT_TEXT if key == RAID_GROUP else TEXT_2)))
+        # Drawn by QuestDelegate: Plex Mono label on the left, count on the right
+        g = QTreeWidgetItem([title])
+        g.setData(0, COUNT_ROLE, count)
+        g.setToolTip(0, f"{title}  ·  {count}   (click to fold)")
         g.setData(0, Qt.UserRole, None)
         g.setData(0, Qt.UserRole + 1, key)
         tree.addTopLevelItem(g)
@@ -1314,10 +1608,10 @@ class Main(QWidget):
         return [(k, labels[k], groups[k]) for k in keys]
 
     def _mine_row(self, t: qc.Task, st: str, by_map: bool, lang: str, raid: set) -> QTreeWidgetItem:
-        # Only active quests are listed: no status column (✎ = status corrected by hand)
+        # Status as a tag (EDIT next to it = status corrected by hand); raid pin = sage bar on the left
         second = t.trader_label(lang) if by_map else t.maps_label(lang)
         manual = t.id in self.manual
-        it = QTreeWidgetItem([t.label(lang) + ("   ✎" if manual else ""), second, str(t.min_level or "")])
+        it = QTreeWidgetItem([t.label(lang), second, str(t.min_level or ""), ""])
         it.setData(0, Qt.UserRole, t.id)
         it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
         on = t.id in raid
@@ -1325,14 +1619,16 @@ class Main(QWidget):
         it.setToolTip(0, t.label(lang) + ("\nStatus corrected by hand" if manual else "")
                       + ("\nUntick to remove it from this raid" if on else "\nTick to add it to this raid"))
         it.setToolTip(1, t.maps_label(lang))
+        it.setForeground(0, QBrush(QColor(NAME_COLOR.get(st, TEXT))))
+        if st == qc.DONE:
+            f = it.font(0)
+            f.setStrikeOut(True)
+            it.setFont(0, f)
         it.setForeground(1, QBrush(QColor(MUTED)))
         it.setForeground(2, QBrush(QColor(MUTED)))
-        it.setTextAlignment(2, Qt.AlignRight | Qt.AlignVCenter)
-        if on:   # raid quest: name highlighted wherever it appears
-            f = it.font(0)
-            f.setWeight(QFont.DemiBold)
-            it.setFont(0, f)
-            it.setForeground(0, QBrush(QColor(ACCENT_TEXT)))
+        it.setFont(2, theme.font(12, mono=True))
+        it.setData(0, PIN_ROLE, on)        # raid quest: sage bar wherever it appears
+        self._status_item(it, 3, st, manual)
         return it
 
     def fill_mine(self):
@@ -1347,8 +1643,8 @@ class Main(QWidget):
         if not self.tasks:
             self._filling = False
             self.mine_sub.setText("")
-            self.mine_detail.setHtml(self._empty("No quest list yet",
-                                                 "Go to <b>Settings</b> and click “Update from tarkov.dev”."))
+            self._show_empty(self.mine_detail, "No quest list yet",
+                             "Go to <b>Settings</b> and click “Update from tarkov.dev”.")
             return
         fb = self.mine_fb
         lang = self.lang
@@ -1356,8 +1652,7 @@ class Main(QWidget):
         pairs = [(t, s) for t, s in pairs if s == qc.ACTIVE]          # only the active quests
         rows = fb.apply(pairs, lang)
         by_map = fb.group.index() == 1
-        tree.setHeaderLabels(["Quest", "Trader" if by_map else "Map", "Level"])
-        tree.headerItem().setTextAlignment(2, Qt.AlignRight | Qt.AlignVCenter)
+        tree.setHeaderLabels(["QUEST", "TRADER" if by_map else "MAP", "LVL", "STATUS"])
         order = {qc.ACTIVE: 0, qc.AVAILABLE: 1, qc.FAILED: 2, qc.LOCKED: 3, qc.DONE: 4}
         raid_ids = [q for q in self.raid if q in self.tasks]
         raid = set(raid_ids)
@@ -1374,27 +1669,27 @@ class Main(QWidget):
 
         # "This raid": always at the top, whatever the filters
         n = len(raid_ids)
-        g = self._group_item(tree, RAID_GROUP, "★  This raid",
-                             f"{n} quest{'' if n == 1 else 's'}" if n else "tick quests below to plan your raid",
-                             collapsed)
+        g = self._group_item(tree, RAID_GROUP, "This raid",
+                             str(n) if n else "tick quests below to plan your raid", collapsed)
         for qid in raid_ids:
             add(g, RAID_GROUP, self.tasks[qid], self.status.get(qid, qc.LOCKED))
         if not self.raid_only.isChecked():
             for key, lab, lst in self._group(rows, by_map, lang, fb):
                 na = sum(1 for _t, s in lst if s == qc.ACTIVE)
-                g = self._group_item(tree, key, lab, f"{na} active", collapsed)
+                g = self._group_item(tree, key, lab, str(na), collapsed)
                 for t, st in sorted(lst, key=lambda x: (order.get(x[1], 9), fb.pick_rank(x[0], by_map),
                                                         x[0].min_level, x[0].label(lang))):
                     add(g, key, t, st)
         self._filling = False
         shown = n if self.raid_only.isChecked() else len(rows)
-        self.mine_sub.setText(f"{shown} shown  ·  {MODE_LABEL.get(self.mode)}")
+        cap = [MODE_LABEL.get(self.mode, ""), self.faction(), f"{shown} shown"]
+        self.mine_sub.setText("  ·  ".join(c for c in cap if c).upper())
         self.raid_clear.setEnabled(bool(n))
         tree.verticalScrollBar().setValue(scroll)
         if sel or sel_any:
             tree.setCurrentItem(sel or sel_any)
         elif n == 0 and not rows:
-            self.mine_detail.setHtml(self._empty("Nothing here", "No quests match these filters."))
+            self._show_empty(self.mine_detail, "Nothing here", "No quests match these filters.")
 
     # ------------------------------------------------------- This raid
     def _mine_item_changed(self, it: QTreeWidgetItem, col: int):
@@ -1432,25 +1727,25 @@ class Main(QWidget):
             return
         m = QMenu(self)
         on = qid in self.raid
-        a = QAction("☆  Remove from this raid" if on else "★  Add to this raid", m)
+        a = QAction("Remove from this raid" if on else "Add to this raid", m)
         a.triggered.connect(lambda: self.set_raid(qid, not on))
         m.addAction(a)
         m.addSeparator()
-        acts = [("✔  Mark completed (and its prerequisites)", qc.MANUAL_DONE),
-                ("▶  Mark active", qc.MANUAL_ACTIVE),
-                ("↺  Reset to to-do", qc.MANUAL_TODO)]
+        acts = [("Mark completed (and its prerequisites)", qc.MANUAL_DONE),
+                ("Mark active", qc.MANUAL_ACTIVE),
+                ("Reset to to-do", qc.MANUAL_TODO)]
         for text, val in acts:
             a = QAction(text, m)
             a.triggered.connect(lambda _=False, v=val: self.set_manual(qid, v))
             m.addAction(a)
         if qid in self.manual:
-            a = QAction("✕  Remove my correction (back to logs)", m)
+            a = QAction("Remove my correction (back to logs)", m)
             a.triggered.connect(lambda: self.set_manual(qid, None))
             m.addAction(a)
         t = self.tasks.get(qid)
         if t and t.wiki:
             m.addSeparator()
-            a = QAction("↗  Open the wiki", m)
+            a = QAction("Open the wiki", m)
             a.triggered.connect(lambda: QDesktopServices.openUrl(QUrl(t.wiki)))
             m.addAction(a)
         m.exec(self.mine_tree.viewport().mapToGlobal(pos))
@@ -1471,20 +1766,33 @@ class Main(QWidget):
             self.recompute()
 
     def _empty(self, title: str, text: str) -> str:
-        return (f"<div style='font-family:\"{UI_FONT}\";font-size:15px'><p style='color:{TEXT};font-size:20px;"
-                f"font-family:\"{HEAD_FONT}\";font-weight:600'>{title}</p><p style='color:{MUTED}'>{text}</p></div>")
+        return (f"<div style=\"font-family:'{UI_FONT}';font-size:14px\"><p style='color:{TEXT};font-size:20px;"
+                f"font-weight:600'>{title}</p><p style='color:{MUTED}'>{text}</p></div>")
 
-    def _pill(self, text: str, color: str = MUTED) -> str:
-        return f"<span style='background-color:{PANEL2};color:{color};'>&nbsp;&nbsp;{esc(text)}&nbsp;&nbsp;</span>"
+    def _show_empty(self, browser: DetailBrowser, title: str, text: str):
+        browser.setHtml(self._empty(title, text))
+        if browser.btn_bar:
+            browser.btn_bar.hide()
 
-    def _caption_html(self, text: str) -> str:
-        return (f"<p style='margin-top:20px;margin-bottom:6px;color:{TEXT_2};font-weight:600;"
-                f"font-size:13px'>{text}</p>")
+    @staticmethod
+    def _tag_html(text: str, kind: str) -> str:
+        """A tag in the detail panel (an image drawn by DetailBrowser.loadResource)."""
+        return f"<img src='tctag:{kind}/{esc(text.replace(' ', '_'))}' align='middle'>"
+
+    def _caption_html(self, text: str, extra_html: str = "") -> str:
+        """Section label (OBJECTIVES, UNLOCKS…): Plex Mono 11px, uppercase; extra_html follows it as is."""
+        return (f"<p style=\"margin-top:22px;margin-bottom:8px;color:{MUTED};font-family:'{MONO_FONT}';"
+                f"font-size:11px\">{esc(text.upper())}{extra_html}</p>")
 
     def show_detail(self, item, browser: DetailBrowser):
         qid = item.data(0, Qt.UserRole) if item else None
         if qid:
             self.render_detail(qid, browser)
+
+    def _unlocks(self, qid: str) -> list[str]:
+        """Quests that need this one (from the prerequisites of the quest list)."""
+        out = [t for t in self.tasks.values() if any(r and r[0] == qid for r in t.reqs)]
+        return [t.label(self.lang) for t in sorted(out, key=lambda t: (t.min_level, t.label(self.lang)))]
 
     def render_detail(self, qid: str, browser: DetailBrowser):
         t = self.tasks.get(qid)
@@ -1500,49 +1808,60 @@ class Main(QWidget):
             src = "inferred from later quests"
         else:
             src = "computed from prerequisites"
-        pills = [self._pill(t.trader_label(lang), TEXT), self._pill(t.maps_label(lang), TEXT),
-                 self._pill(f"Level {t.min_level or 1}")]
+        mono = f"font-family:'{MONO_FONT}'"
+        cap = f"{t.trader_label(lang)}  ·  {t.maps_label(lang)}  ·  LVL {t.min_level or 1}".upper()
+        tags = []
         if qid in self.raid:
-            pills.insert(0, self._pill("★ This raid", ACCENT_TEXT))
+            tags.append(self._tag_html("IN RAID", "raid"))
+        tags.append(self._tag_html(TAG.get(st, TAG[""])[0], "edge" if st in (qc.ACTIVE, qc.AVAILABLE) else st))
         if t.kappa:
-            pills.append(self._pill("Kappa", ACCENT))
+            tags.append(self._tag_html("KAPPA", "edge"))
         if t.lightkeeper:
-            pills.append(self._pill("Lightkeeper", ACCENT))
+            tags.append(self._tag_html("LIGHTKEEPER", "edge"))
         if t.faction not in ("Any", ""):
-            pills.append(self._pill(t.faction))
-        h = [f"<div style='font-family:\"{UI_FONT}\";font-size:15px;line-height:130%'>",
-             f"<p style='margin:0;font-size:22px;color:{TEXT};font-family:\"{HEAD_FONT}\";font-weight:600'>{esc(t.label(lang))}</p>",
-             f"<p style='margin-top:8px'>{' '.join(pills)}</p>",
-             self._caption_html("Status"),
-             "<table cellspacing='0' cellpadding='3'>",
-             f"<tr><td style='color:{TEXT}'>Me</td><td>&nbsp;&nbsp;</td>"
-             f"<td style='color:{STATUS_COLOR.get(st)}'>● {qc.STATUS_LABEL.get(st)}</td>"
-             f"<td style='color:{DIM}'>&nbsp;&nbsp;{src}</td></tr>"]
-        for _cfg, f in self.active_friends():
-            fs = f.status_of(qid)
-            h.append(f"<tr><td style='color:{TEXT}'>{esc(f.name)}</td><td></td>"
-                     f"<td style='color:{STATUS_COLOR.get(fs, GREY)}'>● {qc.STATUS_LABEL.get(fs, 'Not available')}"
-                     f"</td><td></td></tr>")
-        h.append("</table>")
+            tags.append(self._tag_html(t.faction.upper(), "edge"))
+        h = [f"<div style=\"font-family:'{UI_FONT}';font-size:14px;color:{TEXT}\">",
+             f"<p style=\"margin:0;{mono};font-size:11px;color:{MUTED}\">{esc(cap)}</p>",
+             f"<p style='margin-top:4px;margin-bottom:0;font-size:24px;font-weight:600;color:{TEXT}'>"
+             f"{esc(t.label(lang))}</p>",
+             f"<p style='margin-top:10px;margin-bottom:0'>{''.join(tags)}</p>"]
+        # Objectives: a 12px square box each (sage when in progress, filled when done)
+        box = "done" if st == qc.DONE else "active" if st == qc.ACTIVE else "idle"
         h.append(self._caption_html("Objectives"))
-        h.append("<table cellspacing='0' cellpadding='4'>")
+        h.append("<table cellspacing='0' cellpadding='0' width='100%'>")
         for o in t.objectives:
             d = o["desc"].get(lang) or o["desc"].get("en")
             opt = f" <span style='color:{DIM}'>(optional)</span>" if o.get("optional") else ""
             maps = ", ".join(m.get(lang) or m.get("en") for m in o.get("maps") or [] if m)
             maps = f"<br><span style='color:{MUTED};font-size:13px'>{esc(maps)}</span>" if maps else ""
-            h.append(f"<tr><td style='color:{DIM}' valign='top'>•</td>"
-                     f"<td style='color:{TEXT}'>{esc(d)}{opt}{maps}</td></tr>")
+            h.append(f"<tr><td width='22' valign='top'><img src='tcbox:{box}'></td>"
+                     f"<td valign='top' style='padding-bottom:9px'>{esc(d)}{opt}{maps}</td></tr>")
+        h.append("</table>")
+        unlocks = self._unlocks(qid)
+        if unlocks:
+            more = f", +{len(unlocks) - 12} more" if len(unlocks) > 12 else ""
+            h.append(self._caption_html("Unlocks"))
+            h.append(f"<p style='margin:0;color:#c9c8bb'>{esc(', '.join(unlocks[:12]) + more)}</p>")
+        # Status: me (and where it comes from), then the friends compared in "Shared"
+        h.append(self._caption_html("Status"))
+        h.append("<table cellspacing='0' cellpadding='0'>")
+        rows = [("Me", st, src)] + [(f.name, f.status_of(qid), "") for _c, f in self.active_friends()]
+        for name, s_, note in rows:
+            h.append(f"<tr><td style='padding:0 14px 6px 0;color:{TEXT_2}'>{esc(name)}</td>"
+                     f"<td style='padding:0 8px 6px 0'>{self._tag_html(TAG.get(s_, TAG[''])[0], s_)}</td>"
+                     f"<td style='padding:0 0 6px 0;color:{DIM};font-size:12px'>{esc(note)}</td></tr>")
         h.append("</table>")
         h.append(self._guide_html(t, browser))
-        if t.wiki:
-            h.append(f"<p style='margin-top:16px'><a style='color:{ACCENT};text-decoration:none' "
-                     f"href='{esc(t.wiki)}'>Open on the wiki ↗</a></p>")
         h.append("</div>")
         same = browser.qid == qid          # same quest redrawn: keep the scroll position
         pos = browser.verticalScrollBar().value()
         browser.qid = qid
         browser.setHtml("".join(h))
+        if browser.btn_bar:
+            browser.btn_bar.show()
+            browser.wiki_btn.setEnabled(bool(t.wiki))
+            if browser.done_btn:
+                browser.done_btn.setEnabled(st != qc.DONE)
         if same:
             QTimer.singleShot(0, lambda: browser.verticalScrollBar().setValue(pos))
 
@@ -1560,20 +1879,20 @@ class Main(QWidget):
         if not t.wiki:
             return ""
         qid = t.id
-        link = f"style='color:{DIM};text-decoration:none;font-weight:400'"
+        link = f"style=\"color:{DIM};text-decoration:none;font-family:'{MONO_FONT}'\""
         g = self.get_guide(qid)
         loading = qid in self.loader.busy
-        refresh = (f"&nbsp;&nbsp;&nbsp;<a {link} href='guidefetch:{qid}'>↻ refresh</a>"
+        refresh = (f"&nbsp;&nbsp;&nbsp;<a {link} href='guidefetch:{qid}'>REFRESH</a>"
                    if g is not None and not loading else "")
-        h = [self._caption_html(f"Guide{refresh}")]
+        h = [self._caption_html("Guide", refresh)]
         if g is None:
             g = self.partial_guides.get(qid)
         if g is None:
             if qid in self.guide_errors and not loading:
-                h.append(f"<p style='color:{RED}'>Couldn't load the guide from the wiki.<br>"
+                h.append(f"<p style='color:{WARN}'>Couldn't load the guide from the wiki.<br>"
                          f"<span style='color:{DIM};font-size:12px'>{esc(self.guide_errors[qid])}</span></p>"
                          f"<p><a style='color:{ACCENT};text-decoration:none' href='guidefetch:{qid}'>"
-                         "↻ Try again</a></p>")
+                         "Try again</a></p>")
             else:
                 if not loading:
                     self.loader.fetch(qid, t.wiki)
@@ -1721,13 +2040,15 @@ class Main(QWidget):
             it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
             it.setCheckState(0, Qt.Checked if fcfg.get("on", True) else Qt.Unchecked)
             it.setData(0, Qt.UserRole, i)
-            it.setForeground(2, QBrush(QColor(YELLOW)))
-            it.setForeground(3, QBrush(QColor(BLUE)))
-            it.setForeground(4, QBrush(QColor(GREEN)))
+            mono = theme.font(13, mono=True)
+            for col, color in ((2, TEXT), (3, TEXT_2), (4, DIM), (5, MUTED)):   # numbers in Plex Mono
+                it.setForeground(col, QBrush(QColor(color)))
+                it.setFont(col, mono)
+            it.setForeground(1, QBrush(QColor(TEXT_2)))
             self.friends_tree.addTopLevelItem(it)
         self.friends_tree.blockSignals(False)
         n = len(self.friends)
-        self.friends_sub.setText(f"{n} friend{'' if n == 1 else 's'}  ·  swap codes on Discord to compare progress")
+        self.friends_sub.setText(f"{n} FRIEND{'' if n == 1 else 'S'}  ·  SWAP CODES ON DISCORD TO COMPARE PROGRESS")
 
     def active_friends(self):
         return [(c, f) for c, f in self.friends if c.get("on", True)]
@@ -1811,7 +2132,7 @@ class Main(QWidget):
         fb = self.common_fb
         by_map = fb.group.index() == 1
         tree.setColumnCount(3 + len(friends) + 1)
-        tree.setHeaderLabels(["Quest", "Trader" if by_map else "Map"] + names + ["Level"])
+        tree.setHeaderLabels([h.upper() for h in ["Quest", "Trader" if by_map else "Map"] + names + ["Lvl"]])
         self._cols(tree, 1)
         collapsed = self._collapsed(tree)
         tree.clear()
@@ -1833,23 +2154,28 @@ class Main(QWidget):
         n_all_active = sum(1 for _t, sts in rows if all(s == qc.ACTIVE for s in sts))
         warn = ""
         if len({f.mode for f in players}) > 1:
-            warn += f"<br><span style='color:{RED}'>Warning: you are not all on the same game mode.</span>"
+            warn += f"<br><span style='color:{WARN}'>Warning: you are not all on the same game mode.</span>"
         stale = [f.name for _c, f in friends if f.created and time.time() - f.created > 3 * 86400]
         if stale:
-            warn += (f"<br><span style='color:{YELLOW}'>The code from {esc(', '.join(stale))} is more than "
+            warn += (f"<br><span style='color:{WARN}'>The code from {esc(', '.join(stale))} is more than "
                      "3 days old: ask for a new one.</span>")
+        num = f"font-family:'{MONO_FONT}';font-weight:500"
         self.common_summary.setText(
-            f"<b style='color:{ACCENT}'>{len(rows)}</b> quests in common with <b>{esc(', '.join(names[1:]))}</b>"
-            f"  —  <b style='color:{YELLOW}'>{n_all_active}</b> already active for everyone.{warn}")
-        self.common_sub.setText(MODE_LABEL.get(self.mode))
+            f"<span style=\"{num};color:{TEXT_HI}\">{len(rows)}</span> quests in common with "
+            f"<b style='color:{TEXT}'>{esc(', '.join(names[1:]))}</b>  ·  "
+            f"<span style=\"{num};color:{ACCENT}\">{n_all_active}</span> already active for everyone.{warn}")
+        self.common_sub.setText(f"{MODE_LABEL.get(self.mode)}  ·  {len(friends)} "
+                                f"FRIEND{'' if len(friends) == 1 else 'S'}  ·  {len(rows)} SHOWN".upper())
         for key, lab, lst in self._group(rows, by_map, lang, fb):
             g = self._group_item(tree, key, lab, str(len(lst)), collapsed)
             for t, sts in lst:
                 second = t.trader_label(lang) if by_map else t.maps_label(lang)
                 it = QTreeWidgetItem([t.label(lang), second] + [""] * len(sts) + [str(t.min_level or "")])
                 it.setData(0, Qt.UserRole, t.id)
+                it.setForeground(0, QBrush(QColor(NAME_COLOR.get(sts[0] if sts else "", TEXT))))
                 it.setForeground(1, QBrush(QColor(MUTED)))
                 it.setForeground(len(sts) + 2, QBrush(QColor(MUTED)))
+                it.setFont(len(sts) + 2, theme.font(12, mono=True))
                 for i, s in enumerate(sts):
                     self._status_item(it, 2 + i, s)
                 g.addChild(it)
