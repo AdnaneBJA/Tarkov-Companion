@@ -1243,9 +1243,8 @@ class Main(QWidget):
         self.common_summary = label("", "banner")
         self.common_summary.setWordWrap(True)
         v.addWidget(self.common_summary)
-        self.common_fb = FilterBar(self.cfg, "common", extra="Include quests not started yet")
+        self.common_fb = FilterBar(self.cfg, "common")    # only quests active for everyone
         if not self.cfg["filters"].get("common"):
-            self.common_fb.extra.setChecked(bool(self.cfg.get("common_available", True)))
             self.common_fb.group.setIndex(int(self.cfg.get("group_by", 0)))
         self.common_fb.changed.connect(self._filters_changed)
         head.addWidget(self.common_fb.search, 0, Qt.AlignBottom)
@@ -2041,7 +2040,7 @@ class Main(QWidget):
             it.setCheckState(0, Qt.Checked if fcfg.get("on", True) else Qt.Unchecked)
             it.setData(0, Qt.UserRole, i)
             mono = theme.font(13, mono=True)
-            for col, color in ((2, TEXT), (3, TEXT_2), (4, DIM), (5, MUTED)):   # numbers in Plex Mono
+            for col, color in ((2, TEXT), (3, TEXT_2), (4, MUTED), (5, MUTED)):   # numbers in Plex Mono
                 it.setForeground(col, QBrush(QColor(color)))
                 it.setFont(col, mono)
             it.setForeground(1, QBrush(QColor(TEXT_2)))
@@ -2148,10 +2147,10 @@ class Main(QWidget):
             return
         me = qc.decode_code(self.my_code)
         players = [me] + [f for _c, f in friends]
-        rows = qc.common_quests(self.tasks, players, include_available=fb.extra.isChecked())
+        # Only the quests everyone has active right now (not the ones not started yet)
+        rows = qc.common_quests(self.tasks, players, include_available=False)
         lang = self.lang
         rows = fb.apply(rows, lang)
-        n_all_active = sum(1 for _t, sts in rows if all(s == qc.ACTIVE for s in sts))
         warn = ""
         if len({f.mode for f in players}) > 1:
             warn += f"<br><span style='color:{WARN}'>Warning: you are not all on the same game mode.</span>"
@@ -2161,9 +2160,8 @@ class Main(QWidget):
                      "3 days old: ask for a new one.</span>")
         num = f"font-family:'{MONO_FONT}';font-weight:500"
         self.common_summary.setText(
-            f"<span style=\"{num};color:{TEXT_HI}\">{len(rows)}</span> quests in common with "
-            f"<b style='color:{TEXT}'>{esc(', '.join(names[1:]))}</b>  ·  "
-            f"<span style=\"{num};color:{ACCENT}\">{n_all_active}</span> already active for everyone.{warn}")
+            f"<span style=\"{num};color:{ACCENT}\">{len(rows)}</span> quests active for you and "
+            f"<b style='color:{TEXT}'>{esc(', '.join(names[1:]))}</b>.{warn}")
         self.common_sub.setText(f"{MODE_LABEL.get(self.mode)}  ·  {len(friends)} "
                                 f"FRIEND{'' if len(friends) == 1 else 'S'}  ·  {len(rows)} SHOWN".upper())
         for key, lab, lst in self._group(rows, by_map, lang, fb):

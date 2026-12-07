@@ -28,6 +28,7 @@ TEXT_HI = "#f1efe4"     # active quest names, selected nav
 TEXT_2 = "#b9b8ab"      # secondary text, chip text
 MUTED = "#8f9183"       # labels, map / level columns
 DIM = "#6b6d61"         # done / locked
+HINT = "#afb0a3"        # explanatory sentences (hints): brighter than MUTED so they read easily
 LOCKED_TEXT = "#7d7f72"  # name of a locked quest
 
 ACCENT = "#b4c29a"      # sage: the ONLY accent
@@ -245,8 +246,8 @@ QLabel#h2 {{ font-size:16px; font-weight:600; }}
 QLabel#section, QLabel#pagecaption, QLabel#caption {{ {mono} color:{MUTED}; font-size:11px; }}
 QLabel#grouplabel {{ {mono} color:{MUTED}; font-size:11px; }}
 QLabel#sub, QLabel#tagline {{ color:{MUTED}; font-size:14px; }}
-QLabel#hint {{ color:{MUTED}; font-size:13px; }}
-QLabel#footnote {{ color:{DIM}; font-size:12px; }}
+QLabel#hint {{ color:{HINT}; font-size:13px; }}
+QLabel#footnote {{ color:{HINT}; font-size:12px; }}
 QLabel#banner {{ background:{SURFACE}; border:1px solid {LINE}; border-radius:0; padding:11px 14px;
                  color:{TEXT_2}; font-size:14px; }}
 QFrame#card {{ background:{SURFACE}; border:1px solid {LINE}; border-radius:0; }}

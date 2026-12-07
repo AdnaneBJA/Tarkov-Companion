@@ -29,6 +29,7 @@ REM uv-made virtual environments (PyCharm) come without pip: add it first
   --add-data "tarkov_mapper\extracts_snapshot.json;." ^
   --add-data "quests\icon.ico;." ^
   --add-data "fonts;fonts" ^
+  --add-data "tarkov_companinon_logo.png;." ^
   --distpath dist --workpath build main.py || (echo Build failed & pause & exit /b 1)
 
 REM Bundle the already-downloaded maps and quest list (NOT your config files:

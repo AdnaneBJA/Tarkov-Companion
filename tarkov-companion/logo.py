@@ -1,12 +1,11 @@
-"""Tarkov Companion logo, drawn in code (sharp at every size, no image file needed).
+"""Tarkov Companion logo: tarkov_companinon_logo.png (512 x 512), scaled to each size.
 
 - make_icon()    : QIcon for the window, the taskbar and the system tray.
 - pixmap(size)   : the logo for the navigation rail.
-- python logo.py : regenerates icon.ico (used by build_exe.bat for the .exe icon).
+- python logo.py : regenerates icon.ico from the PNG (used by build_exe.bat for the .exe icon).
 
-The drawing (design B "Field"): a stencil monogram, a square outline with "TC" in IBM Plex Mono
-Medium, on the olive-black background. Below 24 px the letters can't be read: the square
-outline with a filled sage inner square instead.
+If the PNG is missing, a drawn fallback is used: a square outline with "TC" in IBM Plex Mono
+(below 24 px, the outline with a sage inner square).
 """
 from __future__ import annotations
 
@@ -23,7 +22,19 @@ BG = "#121410"       # window background
 SIZES = (16, 20, 24, 32, 40, 48, 64, 128, 256)
 HERE = os.path.dirname(os.path.abspath(__file__))
 ICO_PATH = os.path.join(HERE, "icon.ico")
+# Next to this file in development, in PyInstaller's data folder once built
+LOGO_PNG = os.path.join(getattr(sys, "_MEIPASS", HERE), "tarkov_companinon_logo.png")
 _fonts_loaded = False
+_source: QImage | None = None
+
+
+def _logo_image() -> QImage | None:
+    """The logo PNG, read once (None if missing or unreadable)."""
+    global _source
+    if _source is None:
+        img = QImage(LOGO_PNG)
+        _source = img.convertToFormat(QImage.Format_ARGB32_Premultiplied) if not img.isNull() else QImage()
+    return None if _source.isNull() else _source
 
 
 def _load_font():
@@ -40,7 +51,15 @@ def _load_font():
 
 
 def draw(size: int, background: bool = True) -> QImage:
-    """The logo at a given size (in pixels). Below 24 px, the simplified drawing."""
+    """The logo at a given size (in pixels): the PNG scaled down smoothly, or the drawn fallback."""
+    src = _logo_image()
+    if src is not None:
+        return src.scaled(size, size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+    return _draw_fallback(size, background)
+
+
+def _draw_fallback(size: int, background: bool = True) -> QImage:
+    """Drawn monogram, used when the PNG is missing. Below 24 px, the simplified drawing."""
     _load_font()
     img = QImage(size, size, QImage.Format_ARGB32_Premultiplied)
     img.fill(Qt.transparent)
